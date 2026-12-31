@@ -416,11 +416,18 @@ Click anywhere in a device cell to change its mode. Widths are optional:
 time_width: 70px       # Time column
 column_width: 110px    # default for all other columns
 table_width: auto      # fit the columns instead of filling the card
+row_height: 36px       # lower, more compact rows
 columns:
   - type: device
     id: car
     width: 160px       # overrides column_width
 ```
+
+`row_height` sets the height of the slot rows and reduces the space around the
+text. A row still grows if its text needs more room, so use a smaller
+`font_size` or fewer lines for very low rows. It accepts the same values as the
+column widths. Low rows are harder to hit on a touch screen; without
+`row_height`, buttons are at least 40 pixels high.
 
 Column widths accept a number (pixels) or a `px`, `em`, `rem` or `ch` value;
 `table_width` also accepts a percentage or `auto`, and applies to each day's

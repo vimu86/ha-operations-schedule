@@ -500,6 +500,38 @@ test("Apply configured column and table widths and reject invalid values", async
   }
 });
 
+test("Apply a configured row height without clipping text and reject invalid values", async () => {
+  for (const layout of ["side_by_side", "consecutive"]) {
+    const rows = (settings, forecast) => {
+      const f = fixture({config: {...config(), layout, ...settings}, forecast: series(forecast || [])});
+      f.card.style.lineHeight = "1.6";
+      return [...f.root().querySelectorAll("tr:has(button[data-device])")].map(row => ({
+        height: row.getBoundingClientRect().height, cell: row.querySelector("td.device"), button: row.querySelector("button[data-device]")}));
+    };
+    const standard = rows({});
+    assert(standard[1].height >= 40, `default height changed: ${standard[1].height}`);
+    for (const [value, expected] of [[24, 24], ["30px", 30], ["80px", 80]]) {
+      for (const {height} of rows({row_height: value})) assert(Math.abs(height - expected) <= 1.5, `${value}: ${height}`);
+    }
+    const long = ["50%->49%\n10kWh -> 9.8kWh"];
+    const before = rows({}, long)[0].height;
+    const [first, second] = rows({row_height: "20px"}, long);
+    assert(first.height > 40 && first.height < before - 10, `multi-line row: ${first.height}, default ${before}`);
+    assert(first.button.scrollHeight <= first.cell.clientHeight + 1, "text clipped");
+    assert(second.height < 24, `other row grew: ${second.height}`);
+    // The whole cell stays clickable.
+    first.cell.scrollIntoView({block: "center"});
+    const box = first.cell.getBoundingClientRect();
+    const hit = first.cell.getRootNode().elementFromPoint(box.left + box.width / 2, box.bottom - 3);
+    assert(hit === first.button, "bottom of the cell is not clickable");
+  }
+  for (const row_height of [0, "50%", "tall", null, "1px;color:red"]) {
+    let error = false;
+    try { document.createElement("operations-schedule-card").setConfig({...config(), row_height}); } catch { error = true; }
+    assert(error, `invalid row height accepted: ${row_height}`);
+  }
+});
+
 test("Distinguish repeated local times and reject ambiguous local data", async () => {
   const f = fixture({prices: series(["ambiguous"], "2026-10-25 02:00")});
   const text = f.root().textContent;

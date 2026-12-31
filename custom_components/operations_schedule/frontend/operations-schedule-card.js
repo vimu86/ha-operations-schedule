@@ -155,7 +155,7 @@ function sameEntry(a, b) {
 function cssWidth(value, name) {
   const width = typeof value === "number" ? `${value}px` : value;
   const match = typeof width === "string" && /^(\d+(?:\.\d+)?)(px|em|rem|ch)$/.exec(width);
-  if (!match || Number(match[1]) <= 0) throw new Error(`${name} must be a positive width such as 120, "120px" or "8em"`);
+  if (!match || Number(match[1]) <= 0) throw new Error(`${name} must be a positive size such as 120, "120px" or "8em"`);
   return width;
 }
 
@@ -201,7 +201,7 @@ class OperationsScheduleCard extends HTMLElement {
     if (config.layout !== undefined && !["side_by_side", "consecutive"].includes(config.layout)) {
       throw new Error("layout must be side_by_side or consecutive");
     }
-    for (const name of ["column_width", "time_width"]) {
+    for (const name of ["column_width", "time_width", "row_height"]) {
       if (config[name] !== undefined) cssWidth(config[name], name);
     }
     if (config.table_width !== undefined && config.table_width !== "auto" &&
@@ -843,6 +843,9 @@ class OperationsScheduleCard extends HTMLElement {
       .sized { box-sizing:border-box; overflow-wrap:anywhere; }
       .sized button { min-width:0; }
       .mode-label { font-size:.8em; }
+      /* row_height: only the text may make a row higher than configured. */
+      tr.fixed-height > * { padding-top:0; padding-bottom:0; line-height:1.2; }
+      tr.fixed-height button[data-device] { min-height:0; padding-top:0; padding-bottom:0; }
       .origin { position:absolute; z-index:1; top:2px; left:2px; font:bold 11px/1 sans-serif; }
       .warning { color:var(--error-color,#b00020); margin:8px 0; }
       .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
@@ -915,6 +918,7 @@ class OperationsScheduleCard extends HTMLElement {
       const width = value => value === undefined ? "" : cssWidth(value, "width");
       const timeWidth = width(this._config.time_width);
       const widths = this._config.columns.map(column => width(column.width ?? this._config.column_width));
+      const rowHeight = width(this._config.row_height);
       const configured = this._config.table_width;
       // Stretching a table whose columns are all sized would override their widths.
       const tableWidth = configured === undefined ? (timeWidth && widths.every(Boolean) ? "auto" : "")
@@ -958,6 +962,7 @@ class OperationsScheduleCard extends HTMLElement {
         for (const slot of slots) {
           const row = element("tr");
           if (slot.instant <= now && now < slot.instant + duration) { row.className = "current"; row.setAttribute("aria-current", "time"); }
+          if (rowHeight) { row.classList.add("fixed-height"); row.style.height = rowHeight; }
           let label = slot.label;
           if (counts.get(label) > 1) {
             const offset = (wallAt(formatter, slot.instant) - slot.instant) / 60000;
