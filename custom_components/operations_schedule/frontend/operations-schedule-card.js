@@ -159,6 +159,16 @@ function cssWidth(value, name) {
   return width;
 }
 
+function markCollapsed(cell, collapsed) {
+  cell.classList.toggle("collapsed", collapsed);
+  const button = cell.querySelector("button[data-column]");
+  if (button) {
+    button.setAttribute("aria-expanded", String(!collapsed));
+    button.title = collapsed ? `Show column ${button.textContent}` : "Hide column";
+  } else if (collapsed) cell.setAttribute("aria-hidden", "true");
+  else cell.removeAttribute("aria-hidden");
+}
+
 class OperationsScheduleCard extends HTMLElement {
   constructor() {
     super();
@@ -254,8 +264,37 @@ class OperationsScheduleCard extends HTMLElement {
     }
     this._stopTemplates();
     this._config = config;
+    this._collapsed = this._loadCollapsed();
     this._lastEntities = null;
     if (this.isConnected && this._hass) this.hass = this._hass;
+  }
+
+  // Hidden columns are a view preference, so each browser remembers its own.
+  _columnKeys() {
+    return this._config.columns.map((column, index) => column.type === "device" ? `device:${column.id}`
+      : `data:${index}:${column.name || column.entity || ""}`);
+  }
+
+  _collapsedStorageKey() { return `operations-schedule-card:collapsed:${this._config.schedule_id}`; }
+
+  _loadCollapsed() {
+    try {
+      const stored = JSON.parse(localStorage.getItem(this._collapsedStorageKey()));
+      return new Set(Array.isArray(stored) ? stored.filter(key => typeof key === "string") : []);
+    } catch { return new Set(); }
+  }
+
+  _toggleColumn(index) {
+    const key = this._columnKeys()[index];
+    const collapsed = !this._collapsed.has(key);
+    // Reread, because another card of this schedule may have stored its columns.
+    const stored = this._loadCollapsed();
+    for (const keys of [this._collapsed, stored]) {
+      if (collapsed) keys.add(key);
+      else keys.delete(key);
+    }
+    try { localStorage.setItem(this._collapsedStorageKey(), JSON.stringify([...stored])); } catch { /* This view only. */ }
+    for (const row of this.shadowRoot.querySelectorAll(".days tr:not(.date)")) markCollapsed(row.cells[index + 1], collapsed);
   }
 
   set hass(hass) {
@@ -814,7 +853,7 @@ class OperationsScheduleCard extends HTMLElement {
     if (previousDays && !this._discardScroll) this._savedScroll = {left: previousDays.scrollLeft, top: previousDays.scrollTop};
     const active = this.shadowRoot.activeElement;
     const focus = active && {device: active.dataset.device, start: active.dataset.start,
-      kind: active.dataset.kind, region: active.classList.contains("days")};
+      kind: active.dataset.kind, column: active.dataset.column, region: active.classList.contains("days")};
     const root = element("ha-card");
     this._cellUpdates = new Map();
     const style = element("style");
@@ -845,8 +884,19 @@ class OperationsScheduleCard extends HTMLElement {
       .mode-label { font-size:.8em; }
       /* row_height: only the text may make a row higher than configured. */
       tr.fixed-height > * { padding-top:0; padding-bottom:0; line-height:1.2; }
-      tr.fixed-height button[data-device] { min-height:0; padding-top:0; padding-bottom:0; }
+      /* Leave room for the 3px frame of the current row. */
+      tr.fixed-height button[data-device] { min-height:0; padding-top:3px; padding-bottom:3px; }
       .origin { position:absolute; z-index:1; top:2px; left:2px; font:bold 11px/1 sans-serif; }
+      button[data-column] { min-width:0; min-height:0; padding:0; border:0; background:none; color:inherit; font:inherit; overflow-wrap:inherit; }
+      th.toggle { position:relative; }
+      button[data-column]::after { content:""; position:absolute; inset:0; }
+      button[data-column]:hover::after { background:rgba(127,127,127,.18); }
+      button[data-column]:focus-visible { outline:none; }
+      button[data-column]:focus-visible::after { outline:2px solid var(--primary-text-color); outline-offset:-2px; }
+      /* A hidden column keeps its cell colors and restores on a click anywhere. */
+      .collapsed { box-sizing:border-box; width:14px !important; min-width:14px; max-width:14px; padding-left:0 !important; padding-right:0 !important; overflow:hidden; font-size:0 !important; cursor:pointer; }
+      td.collapsed > * { display:none; }
+      .collapsed button[data-column]::before { content:"›"; font-size:14px; }
       .warning { color:var(--error-color,#b00020); margin:8px 0; }
       .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
       @media(max-width:600px) { ha-card { padding:8px; } .days { gap:8px; } }
@@ -911,6 +961,10 @@ class OperationsScheduleCard extends HTMLElement {
       dayContainer.tabIndex = 0;
       dayContainer.setAttribute("role", "region");
       dayContainer.setAttribute("aria-label", "Schedule days");
+      dayContainer.addEventListener("click", event => {
+        const cell = event.target.closest("th.toggle, td.collapsed");
+        if (cell) this._toggleColumn(cell.cellIndex - 1);
+      });
       const deviceSlots = new Map([...devices].map(([id, device]) => [id, new Map(device.slots.map(slot => [slot.start, slot]))]));
       const now = Date.now();
       const localNow = partsAt(formatter, now);
@@ -923,18 +977,29 @@ class OperationsScheduleCard extends HTMLElement {
       // Stretching a table whose columns are all sized would override their widths.
       const tableWidth = configured === undefined ? (timeWidth && widths.every(Boolean) ? "auto" : "")
         : configured === "auto" || String(configured).endsWith("%") ? configured : width(configured);
+      const columnKeys = this._columnKeys();
+      let tableCount = 0;
       const makeTable = () => {
+        const tableIndex = tableCount++;
         const table = element("table", undefined, "day");
         if (tableWidth) table.style.width = tableWidth;
         if (tableWidth && tableWidth !== "auto") { table.style.minWidth = "0"; table.style.flexShrink = "0"; }
         const header = element("tr");
-        const heading = (text, size) => {
-          const cell = element("th", text, size ? "sized" : "");
+        const heading = (text, size, index) => {
+          const cell = element("th", index === undefined ? text : undefined, size ? "sized" : "");
           cell.style.width = size;
+          if (index !== undefined) {
+            const button = element("button", text);
+            button.type = "button";
+            button.dataset.column = `${tableIndex}-${index}`;
+            cell.classList.add("toggle");
+            cell.append(button);
+            markCollapsed(cell, this._collapsed.has(columnKeys[index]));
+          }
           header.append(cell);
         };
         heading("Time", timeWidth);
-        this._config.columns.forEach((column, index) => heading(column.name || devices.get(column.id)?.name || column.entity || "Data", widths[index]));
+        this._config.columns.forEach((column, index) => heading(column.name || devices.get(column.id)?.name || column.entity || "Data", widths[index], index));
         const head = element("thead"); head.append(header); table.append(head);
         return table;
       };
@@ -951,7 +1016,7 @@ class OperationsScheduleCard extends HTMLElement {
         if (!singleTable) table.prepend(element("caption", dateHeading));
         const body = element("tbody");
         if (singleTable) {
-          const dateRow = element("tr");
+          const dateRow = element("tr", undefined, "date");
           const heading = element("th", dateHeading);
           heading.colSpan = this._config.columns.length + 1;
           heading.scope = "rowgroup";
@@ -1041,6 +1106,7 @@ class OperationsScheduleCard extends HTMLElement {
               });
               draw(stored);
             }
+            if (this._collapsed.has(columnKeys[index])) markCollapsed(cell, true);
             row.append(cell);
           });
           body.append(row);
@@ -1087,6 +1153,8 @@ class OperationsScheduleCard extends HTMLElement {
     }
     if (focus?.region) {
       daysContainer?.focus({preventScroll: true});
+    } else if (focus?.column) {
+      this.shadowRoot.querySelector(`button[data-column="${focus.column}"]`)?.focus({preventScroll: true});
     } else if (focus?.device) {
       const target = [...this.shadowRoot.querySelectorAll("[data-device]")].find(node =>
         node.dataset.device === focus.device && node.dataset.start === focus.start && node.dataset.kind === focus.kind);

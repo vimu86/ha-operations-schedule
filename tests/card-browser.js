@@ -510,7 +510,7 @@ test("Apply a configured row height without clipping text and reject invalid val
     };
     const standard = rows({});
     assert(standard[1].height >= 40, `default height changed: ${standard[1].height}`);
-    for (const [value, expected] of [[24, 24], ["30px", 30], ["80px", 80]]) {
+    for (const [value, expected] of [[28, 28], ["30px", 30], ["80px", 80]]) {
       for (const {height} of rows({row_height: value})) assert(Math.abs(height - expected) <= 1.5, `${value}: ${height}`);
     }
     const long = ["50%->49%\n10kWh -> 9.8kWh"];
@@ -518,7 +518,7 @@ test("Apply a configured row height without clipping text and reject invalid val
     const [first, second] = rows({row_height: "20px"}, long);
     assert(first.height > 40 && first.height < before - 10, `multi-line row: ${first.height}, default ${before}`);
     assert(first.button.scrollHeight <= first.cell.clientHeight + 1, "text clipped");
-    assert(second.height < 24, `other row grew: ${second.height}`);
+    assert(second.height < 28, `other row grew: ${second.height}`);
     // The whole cell stays clickable.
     first.cell.scrollIntoView({block: "center"});
     const box = first.cell.getBoundingClientRect();
@@ -530,6 +530,56 @@ test("Apply a configured row height without clipping text and reject invalid val
     try { document.createElement("operations-schedule-card").setConfig({...config(), row_height}); } catch { error = true; }
     assert(error, `invalid row height accepted: ${row_height}`);
   }
+});
+
+test("Hide and restore columns by clicking the header without changing modes", async () => {
+  localStorage.clear();
+  const size = node => node.getBoundingClientRect().width;
+  try {
+    for (const layout of ["side_by_side", "consecutive"]) for (const widths of [{}, {time_width: 60, column_width: 90}]) {
+      const settings = {config: {...config(), days: 1, layout, ...widths}, prices: series(["12.5"]), forecast: series(["40 %"])};
+      const f = fixture(settings);
+      const rows = () => [...f.root().querySelectorAll("tr:has(td)")];
+      const heads = () => [...f.root().querySelectorAll("thead th")];
+      const original = size(heads()[2]);
+      assert(!heads()[0].querySelector("button"), "Time column can be hidden");
+      equal(heads()[2].querySelector("button").getAttribute("aria-expanded"), "true", "expanded state");
+      // The whole header is clickable, not only its text.
+      heads()[2].scrollIntoView({block: "center"});
+      const box = heads()[2].getBoundingClientRect();
+      f.root().elementFromPoint(box.left + 3, box.top + 3).click();
+      assert(size(heads()[2]) <= 16 && size(rows()[0].cells[2]) <= 16, `hidden width ${size(heads()[2])}`);
+      equal(heads()[2].querySelector("button").getAttribute("aria-expanded"), "false", "collapsed state");
+      equal(getComputedStyle(f.buttons()[0]).display, "none", "hidden mode button");
+      assert(size(heads()[1]) > 40, "other column hidden");
+      f.card._render();
+      assert(size(heads()[2]) <= 16, "hidden column restored by an update");
+      const again = fixture(settings);
+      assert(size([...again.root().querySelectorAll("thead th")][2]) <= 16, "hidden column not remembered");
+      const strip = again.root().querySelectorAll("tr:has(td)")[3].cells[2];
+      strip.scrollIntoView({block: "center"});
+      const area = strip.getBoundingClientRect();
+      again.root().elementFromPoint(area.left + 7, area.top + area.height / 2).click();
+      await tick();
+      assert(Math.abs(size([...again.root().querySelectorAll("thead th")][2]) - original) <= 2, "width not restored");
+      equal(again.calls.length + f.calls.length, 0, "clicking a hidden column changed a mode");
+      assert(!strip.hasAttribute("aria-hidden"), "restored cell hidden from assistive technology");
+      again.buttons()[0].click();
+      await tick();
+      equal(again.calls.length, 1, "restored column is not editable");
+      // Data columns work the same, and focus stays on the header.
+      const price = again.root().querySelectorAll("thead th")[1].querySelector("button");
+      price.focus(); price.click();
+      assert(size(price.parentElement) <= 16 && again.root().activeElement === price, "data column or focus");
+      again.card._render();
+      const active = again.root().activeElement;
+      equal(active?.dataset.column, "0-0", "focus lost by an update");
+      active.click();
+      equal(localStorage.getItem("operations-schedule-card:collapsed:household"), "[]", "stored columns");
+    }
+    localStorage.setItem("operations-schedule-card:collapsed:household", "{broken");
+    assert(fixture().buttons().length > 0, "invalid stored columns break the card");
+  } finally { localStorage.clear(); }
 });
 
 test("Distinguish repeated local times and reject ambiguous local data", async () => {

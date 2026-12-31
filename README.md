@@ -436,6 +436,11 @@ columns without a width share the remaining space. If every column, including
 Time, has a width, the table uses exactly those widths. Setting a wider
 `table_width` stretches the columns; text wraps in narrower ones.
 
+Click a column header to hide the column. It shrinks to a thin strip that keeps
+its cell colors; click anywhere on the strip to show it again. This never
+changes a mode. The Time column stays visible. Each browser remembers its
+hidden columns for each schedule.
+
 The dashboard determines the width of the card itself. In a **sections** view,
 use the card's **Layout** tab or `grid_options: {columns: full}`, and increase
 the section's width for more than one section column. In a **masonry** view the

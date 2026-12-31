@@ -230,7 +230,7 @@ async def test_maximum_card_interaction_performance_and_accessibility(aiohttp_se
               let time = performance.now();
               card.hass = {states:{"sensor.plan":state}, callWS};
               const initial = performance.now()-time;
-              const button = card.shadowRoot.querySelector("button");
+              const button = card.shadowRoot.querySelector("button[data-kind=cycle]");
               button.focus({preventScroll:true});
               time = performance.now();
               button.click();
