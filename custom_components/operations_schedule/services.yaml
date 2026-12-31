@@ -1,0 +1,36 @@
+update_slots:
+  name: Update schedule slots
+  description: Apply a revision-checked manual patch to current or future slots or submit a complete algorithm plan.
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: Identifier of the schedule to update.
+      required: true
+      selector:
+        text:
+    source:
+      name: Source
+      description: Manual patch or complete algorithm plan.
+      required: true
+      selector:
+        select:
+          options:
+            - manual
+            - algorithm
+    expected_revision:
+      name: Expected revision
+      description: Revision read from the current snapshot.
+      required: true
+      selector:
+        object:
+    expected_generation:
+      name: Expected generation
+      description: Generation from the current snapshot, required when present.
+      selector:
+        text:
+    changes:
+      name: Changes
+      description: Device groups containing slot starts and selected mode IDs or null.
+      required: true
+      selector:
+        object:

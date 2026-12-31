@@ -1,0 +1,40 @@
+{
+  "config": {
+    "step": {},
+    "abort": {
+      "already_configured": "Operations Schedule is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Reset a schedule plan",
+        "description": "Select the schedule whose saved selections you want to reset.",
+        "data": {
+          "schedule_id": "Schedule"
+        }
+      },
+      "confirm": {
+        "title": "Confirm plan reset",
+        "description": "Reset {schedule} ({schedule_id})? All saved selections for this schedule will be permanently lost.",
+        "data": {
+          "confirm": "I understand and want to reset this plan"
+        }
+      }
+    },
+    "abort": {
+      "no_schedules": "No schedules are configured.",
+      "invalid_schedule": "The selected schedule is no longer configured.",
+      "cancelled": "Reset cancelled."
+    },
+    "error": {
+      "reset_failed": "The reset failed. Check the Home Assistant logs before retrying."
+    }
+  },
+  "issues": {
+    "no_schedules": {
+      "title": "No Operations Schedule configured",
+      "description": "Add at least one schedule under `operations_schedule:` in configuration.yaml, then reload the integration. See the integration documentation for an example."
+    }
+  }
+}

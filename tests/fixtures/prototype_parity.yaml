@@ -1,0 +1,88 @@
+input_text:
+  charging_schedule_plan:
+    name: Charging schedule plan
+    max: 255
+
+template:
+  - trigger:
+      - trigger: time_pattern
+        minutes: 0
+      - trigger: state
+        entity_id: input_text.charging_schedule_plan
+      - trigger: homeassistant
+        event: start
+    binary_sensor:
+      - name: Charging Schedule Plan Home
+        unique_id: charging_schedule_plan_home
+        state: >-
+          {% set plan = states('input_text.charging_schedule_plan') | from_json(default={}) %}
+          {% set start = plan.get('timestamp') if plan is mapping else none %}
+          {% set bits = plan.get('home_battery_charging') if plan is mapping else none %}
+          {% set current_hour = ((as_timestamp(now()) | int) // 3600) * 3600 %}
+          {% set index = ((current_hour - (start | int(0))) // 3600) | int %}
+          {{ plan is mapping and start is number and bits is string
+             and index >= 0 and index < (bits | length) and bits[index] == '1' }}
+      - name: Charging Schedule Plan Car
+        unique_id: charging_schedule_plan_car
+        state: >-
+          {% set plan = states('input_text.charging_schedule_plan') | from_json(default={}) %}
+          {% set start = plan.get('timestamp') if plan is mapping else none %}
+          {% set bits = plan.get('car_battery_charging') if plan is mapping else none %}
+          {% set current_hour = ((as_timestamp(now()) | int) // 3600) * 3600 %}
+          {% set index = ((current_hour - (start | int(0))) // 3600) | int %}
+          {{ plan is mapping and start is number and bits is string
+             and index >= 0 and index < (bits | length) and bits[index] == '1' }}
+
+automation:
+  - id: charging_schedule_plan_midnight_rollover
+    alias: Charging schedule plan - midnight rollover
+    triggers:
+      - trigger: time
+        at: "00:00:00"
+      - trigger: homeassistant
+        event: start
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {% set raw = states('input_text.charging_schedule_plan') %}
+                  {% set plan = raw | from_json(default={}) %}
+                  {% set home = plan.get('home_battery_charging') if plan is mapping else none %}
+                  {% set car = plan.get('car_battery_charging') if plan is mapping else none %}
+                  {{ raw in ['', 'unknown'] or (
+                      plan is mapping and plan.get('timestamp') is number
+                      and plan.get('timestamp') >= 0
+                      and home is string and car is string
+                      and home | length == car | length and home | length <= 80
+                      and home | replace('0', '') | replace('1', '') == ''
+                      and car | replace('0', '') | replace('1', '') == ''
+                  ) }}
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.charging_schedule_plan
+                data:
+                  value: >-
+                    {%- set raw = states('input_text.charging_schedule_plan') -%}
+                    {%- set plan = raw | from_json(default={}) -%}
+                    {%- set new_start = as_timestamp(today_at()) | int -%}
+                    {%- set new_end = as_timestamp(today_at() + timedelta(days=3)) | int -%}
+                    {%- set slot_count = ((new_end - new_start) // 3600) | int -%}
+                    {%- set old_start = plan.get('timestamp', new_start) if plan is mapping else new_start -%}
+                    {%- set home_bits = plan.get('home_battery_charging', '') if plan is mapping else '' -%}
+                    {%- set car_bits = plan.get('car_battery_charging', '') if plan is mapping else '' -%}
+                    {%- set ns = namespace(home='', car='') -%}
+                    {%- for offset in range(slot_count) -%}
+                      {%- set old_index = ((new_start + offset * 3600 - (old_start | int)) // 3600) | int -%}
+                      {%- set ns.home = ns.home ~ (home_bits[old_index] if 0 <= old_index < (home_bits | length) else '0') -%}
+                      {%- set ns.car = ns.car ~ (car_bits[old_index] if 0 <= old_index < (car_bits | length) else '0') -%}
+                    {%- endfor -%}
+                    {{ {'timestamp': new_start, 'home_battery_charging': ns.home,
+                        'car_battery_charging': ns.car} | to_json }}
+        default:
+          - action: persistent_notification.create
+            data:
+              title: Charging schedule rollover failed
+              message: Invalid synthetic parity plan.
+    mode: single

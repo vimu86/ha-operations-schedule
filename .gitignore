@@ -1,0 +1,14 @@
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/run-tests.local.sh
+tests/fixtures/flex-cells-card.js
+__pycache__/
+config/.HA_VERSION
+config/.ha_run.lock
+config/.storage/
+config/blueprints/
+config/deps/
+config/home-assistant.log*
+cp_integration_to_ha.local.sh

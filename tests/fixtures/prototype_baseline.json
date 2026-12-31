@@ -1,0 +1,74 @@
+{
+  "description": "Synthetic baseline captured from the existing prototype using Europe/Berlin local time.",
+  "prototype_sha256": "7144a6c9e235ed093f60e3a20ca770498f8c0598f5fff1115f844578d435e7a5",
+  "time_zone": "Europe/Berlin",
+  "inputs": {
+    "home_battery": {
+      "soc_percent": 50,
+      "capacity_kwh": 20,
+      "charging_power_entity": "number.test_home_power",
+      "charging_power_w": 3000,
+      "history_percent": 40
+    },
+    "car": {
+      "soc_percent": 60,
+      "capacity_kwh": 60,
+      "charging_power_entity": "sensor.test_car_power",
+      "charging_power_w": 6000,
+      "history_percent": 55
+    },
+    "history_time_relative_to_current_slot_hours": -2,
+    "selected_slots_relative_to_current": {
+      "home_battery": [0],
+      "car": [1]
+    },
+    "day_ahead_prices": [
+      {"slot_offset": 0, "price": 24.126}
+    ],
+    "forecast_prices": [
+      {"slot_offset": 0, "price": 99},
+      {"slot_offset": 1, "price": 22.234}
+    ]
+  },
+  "cases": [
+    {
+      "name": "ordinary_winter_day",
+      "now": "2026-12-29T11:30:00Z",
+      "dates": ["2026-12-29", "2026-12-30", "2026-12-31"],
+      "slot_counts": [24, 24, 24],
+      "first_day_0200_labels": ["02:00"]
+    },
+    {
+      "name": "spring_dst_transition",
+      "now": "2026-03-29T10:30:00Z",
+      "dates": ["2026-03-29", "2026-03-30", "2026-03-31"],
+      "slot_counts": [23, 24, 24],
+      "first_day_0200_labels": []
+    },
+    {
+      "name": "fall_dst_transition",
+      "now": "2026-10-25T11:30:00Z",
+      "dates": ["2026-10-25", "2026-10-26", "2026-10-27"],
+      "slot_counts": [25, 24, 24],
+      "first_day_0200_labels": ["02:00 GMT+2", "02:00 GMT+1"]
+    }
+  ],
+  "expected_rows_for_each_case": [
+    {
+      "slot_offset": -1,
+      "cells": ["11:00", "—", "40% · 8.00 kWh", "55% · 33.00 kWh"]
+    },
+    {
+      "slot_offset": 0,
+      "cells": ["▶ 12:00", "24.13", "50% (+15%) · 10.00 kWh (+3.00 kWh)", "60% · 36.00 kWh"]
+    },
+    {
+      "slot_offset": 1,
+      "cells": ["13:00", "22.23*", "65% · 13.00 kWh", "60% (+10%) · 36.00 kWh (+6.00 kWh)"]
+    },
+    {
+      "slot_offset": 2,
+      "cells": ["14:00", "—", "65% · 13.00 kWh", "70% · 42.00 kWh"]
+    }
+  ]
+}

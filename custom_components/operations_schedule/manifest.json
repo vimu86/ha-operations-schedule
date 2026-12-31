@@ -1,0 +1,11 @@
+{
+  "domain": "operations_schedule",
+  "name": "Operations Schedule",
+  "after_dependencies": ["frontend", "http"],
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/vimu86/ha-operations-schedule#readme",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/vimu86/ha-operations-schedule/issues",
+  "version": "0.0.1"
+}
