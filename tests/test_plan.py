@@ -370,6 +370,7 @@ async def test_schedule_and_device_identifiers_do_not_collide(hass: HomeAssistan
     assert unique_ids == {
         "schedule:a_b:device:c", "schedule:a_b:snapshot",
         "schedule:a:device:b_c", "schedule:a:snapshot",
+        "schedule:a_b:first_tap_needs_long", "schedule:a:first_tap_needs_long",
     }
 
 

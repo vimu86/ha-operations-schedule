@@ -141,8 +141,8 @@ and the coordinator retries.
 
 ## Plans, sensors and Recorder
 
-Each configured schedule creates one snapshot sensor and one current-mode
-sensor per device. The
+Each configured schedule creates one snapshot sensor, one current-mode
+sensor per device and one switch for the card's touch protection. The
 snapshot contains the revision, a shared UTC start and all device slots;
 each slot contains a mode and source (`manual`, `algorithm` or `unset`).
 A snapshot also includes the schedule's `name`, `time_zone` and
@@ -435,6 +435,18 @@ table in the `side_by_side` layout. By default the table fills the card and
 columns without a width share the remaining space. If every column, including
 Time, has a width, the table uses exactly those widths. Setting a wider
 `table_width` stretches the columns; text wraps in narrower ones.
+
+On a touch screen the table is locked, so touching it while scrolling does not
+change the plan. Hold a cell for about half a second until it has filled up:
+this changes its mode and unlocks the table, shown by a frame around it. Then
+single taps change the mode of any cell. The table locks again 5 seconds after
+the last change. Mouse and keyboard always change the mode directly.
+
+To let every tap change the mode instead, turn off the switch
+`switch.operations_schedule_<schedule name>_first_tap_needs_long`. The
+integration creates one for each schedule. It is on by default, keeps its
+position across restarts and applies to all devices. The card finds it by
+itself, even if you rename it.
 
 Click a column header to hide the column. It shrinks to a thin strip that keeps
 its cell colors; click anywhere on the strip to show it again. This never

@@ -20,6 +20,7 @@ DOMAIN = "operations_schedule"
 NO_SCHEDULES_ISSUE = "no_schedules"
 LEGACY_DEMO_IDS = ("operations_schedule_demo_car", "operations_schedule_demo_plan")
 STARTUP_CONFIG = f"{DOMAIN}_startup_config"
+PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
 
 CONFIG_SCHEMA = probatio.Schema(
     {probatio.Optional(DOMAIN): validate_domain}, extra=probatio.ALLOW_EXTRA
@@ -107,7 +108,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     forwarded = False
     try:
-        await hass.config_entries.async_forward_entry_setups(entry, [Platform.SENSOR])
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         forwarded = True
     finally:
         if not forwarded:
@@ -121,7 +122,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Stop the coordinator and unload entry entities."""
     coordinator: ScheduleCoordinator = entry.runtime_data
     await coordinator.async_stop()
-    if not await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR]):
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         await coordinator.async_start()
         return False
     hass.services.async_remove(DOMAIN, "update_slots")

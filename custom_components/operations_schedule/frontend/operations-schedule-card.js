@@ -2,6 +2,9 @@ const DAY_MS = 86400000;
 const REQUEST_TIMEOUT_MS = 15000;
 // Only the running slot switches a device right away, so only its edits wait for further clicks.
 const CURRENT_SLOT_DELAY_MS = 1000;
+// On touch screens a long press unlocks the table until no cell was tapped for a while.
+const HOLD_MS = 600;
+const UNLOCKED_MS = 5000;
 const MAX_TEMPLATE_BYTES = 32768;
 const MAX_SERIES_BYTES = 131072;
 const MAX_TEXT_BYTES = 512;
@@ -385,7 +388,7 @@ class OperationsScheduleCard extends HTMLElement {
   }
 
   connectedCallback() { this._attachConnection(); this._render(); }
-  disconnectedCallback() { clearTimeout(this._timer); this._settleEdit(); this._detachConnection(); this._stopTemplates(); }
+  disconnectedCallback() { clearTimeout(this._timer); this._cancelHold(); this._lock(); this._settleEdit(); this._detachConnection(); this._stopTemplates(); }
   getCardSize() { return 12; }
   getGridOptions() { return {columns: 12, rows: "auto", min_columns: 3}; }
 
@@ -709,6 +712,59 @@ class OperationsScheduleCard extends HTMLElement {
     this._drain();
   }
 
+  // A short touch while scrolling looks like a tap, so taps count only while unlocked.
+  _unlock() {
+    clearTimeout(this._lockTimer);
+    this._unlocked = true;
+    this.shadowRoot.querySelector(".days")?.classList.add("unlocked");
+    this._lockTimer = setTimeout(() => this._lock(), UNLOCKED_MS);
+  }
+
+  _lock() {
+    clearTimeout(this._lockTimer);
+    this._unlocked = false;
+    this.shadowRoot.querySelector(".days")?.classList.remove("unlocked");
+  }
+
+  // The integration provides a switch for this; without it the table stays protected.
+  _firstTapNeedsLong() {
+    return !Object.values(this._hass?.states || {}).some(state => state.state === "off" &&
+      state.attributes?.card_setting === "first_tap_needs_long" &&
+      state.attributes.schedule_id === this._config.schedule_id);
+  }
+
+  _startHold(event) {
+    this._cancelHold();
+    this._touch = event.pointerType === "touch" && this._firstTapNeedsLong();
+    this._held = false;
+    const button = event.target.closest("button[data-device]");
+    if (!this._touch || !event.isPrimary || !button || button.disabled) return;
+    button.toggleAttribute("data-holding", true);
+    // The browser cancels the pointer as soon as the touch scrolls.
+    const end = () => this._cancelHold();
+    for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, end, true);
+    const timer = setTimeout(() => {
+      this._cancelHold();
+      if (!button.isConnected || button.disabled) return;
+      this._unlock();
+      this._touch = false;
+      button.click();
+      // Releasing the finger may cause another click, which must not count.
+      this._touch = this._held = true;
+      navigator.vibrate?.(30);
+    }, HOLD_MS);
+    this._endHold = () => {
+      clearTimeout(timer);
+      button.removeAttribute("data-holding");
+      for (const name of ["pointerup", "pointercancel"]) window.removeEventListener(name, end, true);
+    };
+  }
+
+  _cancelHold() {
+    this._endHold?.();
+    this._endHold = null;
+  }
+
   _settleEdit() {
     clearTimeout(this._editTimer);
     this._settling = null;
@@ -874,7 +930,13 @@ class OperationsScheduleCard extends HTMLElement {
       /* The cell carries the color and this overlay the clicks, so both fill rows of any height. */
       button[data-device]::after { content:""; position:absolute; inset:0; }
       button[data-device].pending::after { outline:2px dashed var(--warning-color,#ff9800); outline-offset:-3px; }
-      button[data-device]:not(:disabled):hover::after { background:rgba(127,127,127,.18); }
+      /* Touch screens keep the hover state after a tap. */
+      @media(hover:hover) { button[data-device]:not(:disabled):hover::after, button[data-column]:hover::after { background:rgba(127,127,127,.18); } }
+      button[data-device] { touch-action:manipulation; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+      /* The delay keeps quick taps and scrolling from flashing. */
+      button[data-device][data-holding]::after { background:linear-gradient(var(--warning-color,#ff9800),var(--warning-color,#ff9800)) no-repeat left/0% 100%; opacity:.6; animation:hold ${HOLD_MS - 100}ms linear 100ms forwards; }
+      @keyframes hold { to { background-size:100% 100%; } }
+      .days.unlocked table { outline:2px solid var(--warning-color,#ff9800); outline-offset:-1px; }
       button[data-device]:focus-visible::after { outline:2px solid var(--primary-text-color); outline-offset:-2px; }
       /* Full-size buttons hide the row outline, so repeat it above them. */
       tr.current td.device::after { content:""; position:absolute; inset:0; z-index:1; pointer-events:none; border:solid var(--primary-color,#03a9f4); border-width:3px 0; }
@@ -890,7 +952,6 @@ class OperationsScheduleCard extends HTMLElement {
       button[data-column] { min-width:0; min-height:0; padding:0; border:0; background:none; color:inherit; font:inherit; overflow-wrap:inherit; }
       th.toggle { position:relative; }
       button[data-column]::after { content:""; position:absolute; inset:0; }
-      button[data-column]:hover::after { background:rgba(127,127,127,.18); }
       button[data-column]:focus-visible { outline:none; }
       button[data-column]:focus-visible::after { outline:2px solid var(--primary-text-color); outline-offset:-2px; }
       /* A hidden column keeps its cell colors and restores on a click anywhere. */
@@ -957,10 +1018,14 @@ class OperationsScheduleCard extends HTMLElement {
         } else warning.remove();
       };
       updateWarnings();
-      const dayContainer = element("div", undefined, `days ${this._config.layout || "side_by_side"}`);
+      const dayContainer = element("div", undefined, `days ${this._config.layout || "side_by_side"}${this._unlocked ? " unlocked" : ""}`);
       dayContainer.tabIndex = 0;
       dayContainer.setAttribute("role", "region");
       dayContainer.setAttribute("aria-label", "Schedule days");
+      dayContainer.addEventListener("pointerdown", event => this._startHold(event));
+      dayContainer.addEventListener("contextmenu", event => {
+        if (this._touch && event.target.closest("button[data-device]")) event.preventDefault();
+      });
       dayContainer.addEventListener("click", event => {
         const cell = event.target.closest("th.toggle, td.collapsed");
         if (cell) this._toggleColumn(cell.cellIndex - 1);
@@ -1054,9 +1119,19 @@ class OperationsScheduleCard extends HTMLElement {
               const button = element("button");
               button.type = "button";
               button.dataset.device = column.id; button.dataset.start = slot.start; button.dataset.kind = "cycle";
-              button.addEventListener("click", () => {
+              button.addEventListener("click", event => {
                 const now = Date.now();
                 if (slot.instant + duration <= now) return;
+                // Keyboard activation has no click count.
+                if (this._touch && event.detail) {
+                  if (this._held) return;
+                  if (!this._unlocked) {
+                    const status = this.shadowRoot.querySelector("[data-schedule-status]");
+                    if (status) status.textContent = `${device.name}, ${date} ${label}: touch and hold to change the mode`;
+                    return;
+                  }
+                  this._unlock();
+                }
                 const choices = [null, ...device.modes.map(item => item.id)];
                 this._queueEdit(device, slot, choices[(choices.indexOf(mode) + 1) % choices.length], slot.instant <= now);
               });

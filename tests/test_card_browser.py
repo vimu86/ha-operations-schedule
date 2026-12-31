@@ -190,6 +190,137 @@ async def test_card_edits_real_websocket_backend(
             await browser.close()
 
 
+async def test_touch_unlocks_with_a_long_press(aiohttp_server, socket_enabled):
+    """Change modes on touch screens only after a long press unlocked the table."""
+    app = web.Application()
+    app.router.add_static("/", ROOT)
+    server = await aiohttp_server(app)
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(
+            executable_path=os.environ.get("OPERATIONS_SCHEDULE_CHROMIUM"),
+            chromium_sandbox=True,
+        )
+        try:
+            context = await browser.new_context(
+                viewport={"width": 390, "height": 700}, has_touch=True
+            )
+            page = await context.new_page()
+            await page.goto(str(server.make_url("/tests/card-browser.html")))
+            await page.wait_for_function("document.body.dataset.failures !== undefined")
+            await page.evaluate("""() => {
+              const start = Date.parse("2026-12-29T00:00:00Z");
+              // The first slot is in the future, so edits are sent without delay.
+              Date.now = () => start - 60000;
+              let state = {state:"0", attributes:{schedule_id:"household", revision:0, time_zone:"UTC",
+                start:"2026-12-29T00:00:00Z", resolution_minutes:30, devices:[{id:"car", name:"Car",
+                  modes:[{id:"charging",name:"Charging"},{id:"off",name:"Off"}],
+                  slots:Array.from({length:48}, () => ({mode:null, source:"unset"}))}]}};
+              const card = document.createElement("operations-schedule-card");
+              card.setConfig({schedule_id:"household", snapshot_entity:"sensor.plan", days:1,
+                columns:[{type:"device", id:"car"}]});
+              document.querySelector("#fixture").append(card);
+              window.saved = [];
+              window.extra = {};
+              window.setSwitch = (position, schedule_id) => {
+                window.extra = {"switch.renamed":{state:position,
+                  attributes:{schedule_id, card_setting:"first_tap_needs_long"}}};
+                card.hass = {states:{"sensor.plan":state, ...window.extra}, callWS};
+              };
+              const callWS = async message => {
+                const slot = message.service_data.changes[0].slots[0];
+                window.saved.push(slot.mode);
+                state = structuredClone(state);
+                state.state = String(++state.attributes.revision);
+                state.attributes.devices[0].slots[(Date.parse(slot.start) - start) / 1800000] =
+                  {mode:slot.mode, source:slot.mode === null ? "unset" : "manual"};
+                card.hass = {states:{"sensor.plan":state, ...window.extra}, callWS};
+                return {response:{revision:state.attributes.revision, applied:1, skipped:[]}};
+              };
+              card.hass = {states:{"sensor.plan":state, ...window.extra}, callWS};
+            }""")
+            cells = page.locator("button[data-kind=cycle]")
+            unlocked = page.locator(".days.unlocked")
+            holding = page.locator("button[data-holding]")
+            session = await context.new_cdp_session(page)
+
+            async def saved():
+                await page.wait_for_timeout(50)
+                return await page.evaluate("window.saved")
+
+            async def hold(index, duration):
+                await cells.nth(index).scroll_into_view_if_needed()
+                box = await cells.nth(index).bounding_box()
+                await session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [
+                    {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}]})
+                await page.wait_for_timeout(duration // 2)
+                assert await holding.count() == 1, "no fill animation"
+                await page.wait_for_timeout(duration - duration // 2)
+                await session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+            async def scroll(index):
+                await cells.nth(index).scroll_into_view_if_needed()
+                box = await cells.nth(index).bounding_box()
+                before = await page.evaluate("window.scrollY")
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                await session.send("Input.dispatchTouchEvent", {
+                    "type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+                for step in range(1, 13):
+                    await page.wait_for_timeout(16)
+                    await session.send("Input.dispatchTouchEvent", {
+                        "type": "touchMove", "touchPoints": [{"x": x, "y": y - 10 * step}]})
+                await session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+                await page.wait_for_timeout(100)
+                assert await page.evaluate("window.scrollY") > before + 50
+
+            # Locked: neither a tap, nor a scroll, nor an interrupted hold changes the plan.
+            await cells.nth(2).tap()
+            assert "touch and hold" in await page.locator("[data-schedule-status]").inner_text()
+            await scroll(3)
+            await hold(3, 300)
+            await page.wait_for_timeout(500)
+            assert await saved() == []
+            assert await unlocked.count() == await holding.count() == 0
+            # A long press changes the mode once and unlocks all cells.
+            await hold(3, 900)
+            assert await saved() == ["charging"]
+            assert await unlocked.count() == 1 and await holding.count() == 0
+            await cells.nth(4).tap()
+            await cells.nth(5).tap()
+            assert await saved() == ["charging"] * 3
+            await cells.nth(5).tap()
+            assert await saved() == ["charging"] * 3 + ["off"]
+            # Holding also works while unlocked, and scrolling changes nothing.
+            await hold(5, 900)
+            await scroll(6)
+            assert await saved() == ["charging"] * 3 + ["off", None]
+            # Each tap restarts the 5 seconds.
+            await page.wait_for_timeout(2500)
+            await cells.nth(6).tap()
+            await page.wait_for_timeout(3500)
+            assert await unlocked.count() == 1
+            await page.wait_for_timeout(1700)
+            assert await unlocked.count() == 0
+            count = len(await saved())
+            await cells.nth(6).tap()
+            assert len(await saved()) == count
+            # Keyboard and mouse change the mode directly.
+            await cells.nth(6).press("Enter")
+            assert len(await saved()) == count + 1
+            await cells.nth(7).click()
+            assert len(await saved()) == count + 2
+            assert await unlocked.count() == 0
+            # The switch of this schedule turns the lock off.
+            for position, schedule_id, expected in [
+                ("on", "household", 2), ("off", "other", 2), ("off", "household", 3)
+            ]:
+                await page.evaluate("([p, s]) => window.setSwitch(p, s)", [position, schedule_id])
+                await cells.nth(8).tap()
+                assert len(await saved()) == count + expected, (position, schedule_id)
+            assert await unlocked.count() == await holding.count() == 0
+        finally:
+            await browser.close()
+
+
 async def test_maximum_card_interaction_performance_and_accessibility(aiohttp_server, socket_enabled):
     """Measure worst-case rendering and verify accessible controls on a narrow viewport."""
     app = web.Application()

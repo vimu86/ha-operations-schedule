@@ -180,7 +180,11 @@ def test_full_process_restart_restores_plan_and_entity_registry(
     else:
         assert results[0] == expected
         assert results[1] == expected
-    assert len(registries[0]) == 2
+    assert {unique_id for unique_id, _ in registries[0]} == {
+        "schedule:household:snapshot", "schedule:household:device:car",
+        "schedule:household:first_tap_needs_long",
+    }
+    assert len(registries[0]) == 3
     assert registries[0] == registries[1]
     saved = json.loads(plan_path.read_text(encoding="utf-8"))
     assert saved["revision"] == (9 if scenario == "action" else 8)
