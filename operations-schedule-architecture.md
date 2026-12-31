@@ -572,6 +572,8 @@ Cards support user-supplied Home Assistant/Jinja templates configured on data
 or device columns. A template returns per-slot text or a compact series with
 exact slot matching. Whole-column output supports cumulative calculations;
 missing values leave data cells empty or use the default device label.
+A series can name a validated style per cell; styles are defined once per
+series to keep attributes small.
 Templates are presentation only and do not modify the stored schedule.
 
 The card subscribes to Home Assistant's template WebSocket for each configured

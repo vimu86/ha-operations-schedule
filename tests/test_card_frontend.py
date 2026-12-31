@@ -318,6 +318,48 @@ async def test_forecast_preserves_dashboard_scroll(
             await browser.close()
 
 
+async def test_readme_cell_styles(
+    hass, hass_storage, hass_access_token, aiohttp_client, socket_enabled
+):
+    """Style cells from the README example through an attribute and a real template."""
+    config = schedule()
+    config["days"] = 1
+    section = (ROOT / "README.md").read_text(encoding="utf-8").split("### Cell styles", 1)[1]
+    example = yaml.safe_load(re.search(r"```yaml\n(.*?)\n```", section, re.DOTALL).group(1))
+    base, script = await _schedule_dashboard(
+        hass, hass_storage, hass_access_token, aiohttp_client, config, {
+            "columns": [
+                {"type": "data", "entity": "sensor.styled", "attribute": "data"},
+                {"type": "data", "template_mode": "series",
+                 "template": "{{ state_attr('sensor.styled', 'data') }}"},
+                {"type": "device", "id": "car", "entity": "sensor.styled", "attribute": "data"},
+            ],
+        },
+    )
+    example["start"] = hass.states.get(SNAPSHOT).attributes["start"]
+    hass.states.async_set("sensor.styled", "ready", {"data": example})
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(
+            executable_path=os.environ.get("OPERATIONS_SCHEDULE_CHROMIUM"), chromium_sandbox=True,
+        )
+        try:
+            page = await browser.new_page()
+            await page.add_init_script(script)
+            await page.goto(base + "/schedule-test/schedule")
+            rows = page.locator("operations-schedule-card tbody tr")
+            for column in range(3):
+                await rows.nth(1).locator("td").nth(column).filter(has_text="12 %").wait_for()
+                colors = [
+                    await rows.nth(row).locator("td").nth(column).evaluate(
+                        "cell => getComputedStyle(cell).backgroundColor"
+                    ) for row in (1, 2, 3)
+                ]
+                assert colors == ["rgb(176, 0, 32)", "rgb(46, 125, 50)", "rgb(176, 0, 32)"]
+            assert await page.locator("operations-schedule-card .warning").count() == 0
+        finally:
+            await browser.close()
+
+
 async def test_integration_serves_its_card(hass, hass_storage, aiohttp_client, socket_enabled):
     """Load the bundled card through a content-dependent URL without a dashboard resource."""
     hass_storage["onboarding"] = {

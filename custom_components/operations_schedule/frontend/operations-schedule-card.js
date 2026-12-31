@@ -124,10 +124,10 @@ function element(tag, text, className) {
 }
 
 function validateStyle(style) {
-  if (!style || typeof style !== "object" || Array.isArray(style)) throw new Error("Mode style must be a mapping");
+  if (!style || typeof style !== "object" || Array.isArray(style)) throw new Error("Style must be a mapping");
   for (const [key, value] of Object.entries(style)) {
     if (!["color", "background_color", "font_size"].includes(key) || typeof value !== "string") {
-      throw new Error(`Invalid mode style property: ${key}`);
+      throw new Error(`Invalid style property: ${key}`);
     }
     if (key === "font_size") {
       const match = /^(\d+(?:\.\d+)?)(px|rem|em|%)$/.exec(value);
@@ -138,6 +138,17 @@ function validateStyle(style) {
       throw new Error(`Invalid ${key}`);
     }
   }
+}
+
+function applyStyle(textNode, cell, ...styles) {
+  const style = Object.assign({}, ...styles);
+  textNode.style.color = style.color || "";
+  cell.style.backgroundColor = style.background_color || "";
+  textNode.style.fontSize = style.font_size || "";
+}
+
+function sameEntry(a, b) {
+  return a?.text === b?.text && JSON.stringify(a?.style) === JSON.stringify(b?.style);
 }
 
 function cssWidth(value, name) {
@@ -203,6 +214,7 @@ class OperationsScheduleCard extends HTMLElement {
       if (!column || !["device", "data"].includes(column.type)) throw new Error("Invalid column type");
       if (column.name !== undefined && (typeof column.name !== "string" || !column.name.trim())) throw new Error("Invalid column name");
       if (column.width !== undefined) cssWidth(column.width, "Column width");
+      if (column.style !== undefined) validateStyle(column.style);
       if (column.type === "device") {
         if (typeof column.id !== "string" || !SLUG.test(column.id) || seenDevices.has(column.id)) throw new Error("Invalid or duplicate device column");
         seenDevices.add(column.id);
@@ -579,7 +591,8 @@ class OperationsScheduleCard extends HTMLElement {
     }
     const label = column.name || column.id || column.entity || "Template";
     if (!series || typeof series !== "object" || Array.isArray(series) ||
-        Object.keys(series).length !== 3 ||
+        !Object.keys(series).every(key => ["start", "resolution_minutes", "values", "styles"].includes(key)) ||
+        (Object.hasOwn(series, "styles") && (!series.styles || typeof series.styles !== "object" || Array.isArray(series.styles))) ||
         !Object.hasOwn(series, "start") || !Object.hasOwn(series, "resolution_minutes") ||
         !Object.hasOwn(series, "values") ||
         ![15, 30, 60].includes(series.resolution_minutes) ||
@@ -597,10 +610,31 @@ class OperationsScheduleCard extends HTMLElement {
         new Date(last).getUTCFullYear() > 9999 || new Date(last).getUTCFullYear() < 1) {
       return {values, warnings: [`${label}: invalid series range`]};
     }
-    for (const [index, entry] of series.values.entries()) {
-      if (entry === null) continue;
+    const styles = new Map();
+    for (const [name, style] of Object.entries(series.styles || {})) {
       try {
-        if (!["string", "number"].includes(typeof entry) ||
+        validateStyle(style);
+        styles.set(name, style);
+      } catch (error) {
+        styles.set(name, undefined);
+        warnings.push(`${label}: style ${name}: ${error.message}`);
+      }
+    }
+    for (const [index, item] of series.values.entries()) {
+      if (item === null) continue;
+      try {
+        let entry = item, style;
+        if (typeof item === "object") {
+          if (Array.isArray(item) || !Object.keys(item).length ||
+              !Object.keys(item).every(key => ["value", "style"].includes(key)) ||
+              (item.style !== undefined && item.style !== null && typeof item.style !== "string")) throw new Error("invalid entry");
+          entry = item.value ?? null;
+          if (typeof item.style === "string") {
+            if (!styles.has(item.style)) warnings.push(`${label}: unknown style: ${item.style.slice(0, 64)}`);
+            style = styles.get(item.style);
+          }
+        }
+        if (entry !== null && !["string", "number"].includes(typeof entry) ||
             (typeof entry === "number" && (!Number.isFinite(entry) ||
               (Number.isInteger(entry) && !Number.isSafeInteger(entry))))) throw new Error("invalid entry");
         if (templated && encoder.encode(String(entry)).length > MAX_TEXT_BYTES) throw new Error("entry is too large");
@@ -608,7 +642,7 @@ class OperationsScheduleCard extends HTMLElement {
         if (!Number.isSafeInteger(instant) || !Number.isFinite(new Date(instant).getTime())) throw new Error("invalid series range");
         if (instant < min || instant >= max) continue;
         if (!starts.has(instant)) throw new Error("timestamp is not aligned to a slot");
-        if (!outdated.has(instant)) values.set(instant, String(entry));
+        if (!outdated.has(instant)) values.set(instant, {text: entry === null ? undefined : String(entry), style});
       } catch (error) {
         warnings.push(`${label}: ${error.message}`);
         if (templated) return {values: new Map(), warnings};
@@ -931,14 +965,16 @@ class OperationsScheduleCard extends HTMLElement {
           const time = element("th", label, timeWidth ? "sized" : ""); time.scope = "row"; row.append(time);
           this._config.columns.forEach((column, index) => {
             const cell = element("td", undefined, `${column.type}${widths[index] ? " sized" : ""}`);
-            let text = series[index].values.get(slot.instant);
+            let entry = series[index].values.get(slot.instant);
             if (column.type === "data") {
-              const drawText = value => {
+              const drawText = item => {
+                const value = item?.text;
+                applyStyle(cell, cell, column.style, item?.style);
                 if (value !== undefined && value !== "") cell.textContent = value;
                 else cell.replaceChildren(element("span", "No display data", "sr-only"));
               };
               displayCells[index].set(slot.instant, drawText);
-              drawText(text);
+              drawText(entry);
             } else {
               const device = devices.get(column.id);
               let stored = deviceSlots.get(column.id).get(slot.start);
@@ -961,6 +997,7 @@ class OperationsScheduleCard extends HTMLElement {
                 if (modeName === undefined) throw new Error(`Unknown snapshot mode: ${mode}`);
                 const origin = pending ? "Pending" : value.source === "manual" ? "Manual" : value.source === "algorithm" ? "Algorithm" : "Unset";
                 // An empty slot has no origin worth repeating; only show that it is still saving.
+                const text = entry?.text;
                 const hasTemplateText = column.template !== undefined && !pending && text !== undefined;
                 const displayName = hasTemplateText ? text : modeName;
                 const stateParts = mode !== null ? [displayName, origin] : pending ? [displayName, "Pending"] : [displayName];
@@ -980,10 +1017,9 @@ class OperationsScheduleCard extends HTMLElement {
                   marker.setAttribute("aria-hidden", "true");
                   button.append(marker);
                 }
-                const appearance = mode !== null && this._config.mode_styles?.[column.id]?.[mode];
-                button.style.color = appearance?.color || "";
-                cell.style.backgroundColor = appearance?.background_color || "";
-                button.style.fontSize = appearance?.font_size || "";
+                applyStyle(button, cell, column.style,
+                  mode !== null ? this._config.mode_styles?.[column.id]?.[mode] : undefined,
+                  pending ? undefined : entry?.style);
                 if (this.shadowRoot.activeElement === button) {
                   const status = this.shadowRoot.querySelector("[data-schedule-status]");
                   if (status) status.textContent = `${device.name}, ${date} ${label}: ${stateParts.join(", ")}`;
@@ -992,7 +1028,7 @@ class OperationsScheduleCard extends HTMLElement {
               if (!this._cellUpdates.has(column.id)) this._cellUpdates.set(column.id, new Map());
               this._cellUpdates.get(column.id).set(slot.start, draw);
               displayCells[index].set(slot.instant, value => {
-                text = value;
+                entry = value;
                 draw(stored);
               });
               draw(stored);
@@ -1012,7 +1048,7 @@ class OperationsScheduleCard extends HTMLElement {
           const next = readSeries(column, index);
           for (const [instant, draw] of displayCells[index]) {
             const value = next.values.get(instant);
-            if (value !== series[index].values.get(instant)) draw(value);
+            if (!sameEntry(value, series[index].values.get(instant))) draw(value);
           }
           series[index] = next;
         });

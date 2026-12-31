@@ -368,6 +368,82 @@ test("Center table cells and show localized weekdays for schedule-local dates", 
   equal(getComputedStyle(headings[0]).textAlign, "center", "date heading alignment");
 });
 
+test("Apply named cell styles over mode and column styles and update them in place", async () => {
+  const c = config();
+  c.columns[0].style = {color: "#666666", font_size: "12px"};
+  c.mode_styles = {car: {charging: {color: "#ffffff", background_color: "#245aa8"}}};
+  const state = snapshot();
+  state.attributes.devices[0].slots[1] = {mode: "charging", source: "manual"};
+  const styles = {low: {color: "#ff0000"}, high: {color: "#ffffff", background_color: "#2e7d32", font_size: "14px"}};
+  const f = fixture({config: c, snapshot: state,
+    prices: {...series(["plain", {value: 12.5, style: "low"}, {value: "<b>x</b>", style: "high"}, {style: "high"}, null, {value: "text"}]), styles},
+    forecast: {...series([{style: "high"}, {value: "51 %", style: "low"}]), styles}});
+  const css = node => getComputedStyle(node);
+  const row = n => f.root().querySelectorAll("tbody tr")[n];
+  const data = n => row(n).querySelector("td.data"), device = n => row(n).querySelector("td.device");
+  equal(css(data(0)).color, "rgb(102, 102, 102)", "column style");
+  equal(css(data(0)).fontSize, "12px", "column font size");
+  equal(data(1).textContent, "12.5", "styled number");
+  equal(css(data(1)).color, "rgb(255, 0, 0)", "cell color over column color");
+  equal(css(data(1)).fontSize, "12px", "unset property did not fall back to the column");
+  equal(data(2).textContent, "<b>x</b>", "HTML was interpreted");
+  equal(css(data(2)).fontSize, "14px", "cell font size");
+  equal(css(data(3)).backgroundColor, "rgb(46, 125, 50)", "style without text");
+  assert(data(3).textContent === "No display data" && data(4).textContent === "No display data", "empty cells have text");
+  equal(data(5).textContent, "text", "object without a style");
+  assert(device(0).textContent.includes("Unset"), "style-only entry hid the device label");
+  equal(css(device(0)).backgroundColor, "rgb(46, 125, 50)", "device cell background");
+  equal(css(device(1)).backgroundColor, "rgb(36, 90, 168)", "mode background was not kept");
+  equal(css(device(1).querySelector("button")).color, "rgb(255, 0, 0)", "cell color over mode color");
+  assert(!f.root().querySelector(".warning"), "valid styles warned");
+  device(1).querySelector("button").click();
+  assert(css(device(1).querySelector("button")).color !== "rgb(255, 0, 0)", "outdated style on a pending edit");
+  await tick();
+  const table = f.root().querySelector("table"), next = {...styles, low: {color: "#0000ff"}};
+  f.hass.states = {...f.hass.states, "sensor.prices": {state: "ok", attributes: {
+    series: {...series(["plain", {value: 12.5, style: "low"}]), styles: next}}}};
+  f.card.hass = {...f.hass};
+  assert(f.root().querySelector("table") === table, "style change rebuilt the table");
+  equal(css(data(1)).color, "rgb(0, 0, 255)", "changed style with unchanged text");
+  equal(data(2).style.backgroundColor, "", "removed style remained");
+});
+
+test("Warn about invalid cell styles but keep valid text", async () => {
+  const show = (values, styles) => {
+    const f = fixture({prices: {...series(values), ...(styles === undefined ? {} : {styles})}});
+    return {text: f.root().querySelector("td.data").textContent, cell: f.root().querySelector("td.data"),
+      warning: f.root().querySelector(".warning")?.textContent || ""};
+  };
+  for (const name of ["missing", "constructor", "__proto__"]) {
+    const result = show([{value: "kept", style: name}], {});
+    assert(result.text === "kept" && result.warning.includes(`unknown style: ${name}`), `unknown style ${name}`);
+  }
+  for (const style of [{color: "url(x)"}, {position: "fixed"}, {color: "red;top:0"}, {font_size: "900px"}, null, "red"]) {
+    const result = show([{value: "kept", style: "bad"}], {bad: style});
+    assert(result.text === "kept" && result.warning.includes("style bad") && !result.cell.style.color, `invalid style ${JSON.stringify(style)}`);
+  }
+  for (const entry of [{}, ["a"], {value: "x", color: "red"}, {value: {}}, {value: true}, {value: "x", style: 1}]) {
+    assert(show([entry]).warning.includes("invalid entry"), `invalid entry accepted: ${JSON.stringify(entry)}`);
+  }
+  for (const styles of [null, [], "red"]) assert(show(["x"], styles).warning.includes("invalid data series"), "invalid styles map accepted");
+  let rejected = false;
+  try {
+    document.createElement("operations-schedule-card").setConfig({...config(),
+      columns: [{type: "device", id: "car", style: {display: "none"}}]});
+  } catch { rejected = true; }
+  assert(rejected, "invalid column style accepted");
+});
+
+test("Style cells from a series template", async () => {
+  let emit;
+  const f = fixture({connection: {subscribeMessage(callback) { emit = callback; return Promise.resolve(() => {}); }},
+    config: {schedule_id: "household", snapshot_entity: id, columns: [{type: "data", template: "x", template_mode: "series"}]}});
+  await tick();
+  emit({result: {...series([{value: "low", style: "low"}]), styles: {low: {color: "#ff0000"}}}});
+  equal(getComputedStyle(f.root().querySelector("td.data")).color, "rgb(255, 0, 0)", "template cell style");
+  assert(!f.root().querySelector(".warning"), "template style warned");
+});
+
 test("Make the whole device cell clickable, including beside taller cells", async () => {
   const c = config(); c.columns.splice(1, 0, {type: "data", name: "Note", entity: "sensor.note"});
   c.mode_styles = {car: {charging: {background_color: "#245aa8", font_size: "12px"}}};

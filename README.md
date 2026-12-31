@@ -366,8 +366,8 @@ column, `slot.mode` and `slot.source` describe the committed selection.
 snapshot device on device columns. All columns in a row share a start instant.
 
 With `template_mode: series`, the template renders once and returns a compact
-series object with exactly `start`, `resolution_minutes` and `values`, as
-described below. Use `to_json` for JSON output. `plan` and (on a device
+series object with `start`, `resolution_minutes`, `values` and optional
+`styles`, as described below. Use `to_json` for JSON output. `plan` and (on a device
 column) `device` are available, but `slot` is not. Values align by start
 instant; a missing or null value leaves a data cell blank or uses the default
 device label. An empty string deliberately hides the label. Numeric and text
@@ -453,12 +453,61 @@ values: [29.16, null, 28.58]
 `start` is Unix seconds, an offset-bearing ISO 8601 timestamp, or an
 unambiguous local `YYYY-MM-DD HH:MM` in the schedule time zone.
 `resolution_minutes` is 15, 30 or 60. Each of up to 512 values is a string,
-finite JavaScript-safe number or `null` for missing data. Index `i` means
+finite JavaScript-safe number, `null` for missing data, or an object with a
+named style (see [Cell styles](#cell-styles)). Index `i` means
 `start + i * resolution_minutes` in real elapsed time. Values match slot
 starts exactly, without interpolation; missing values do not clear selections.
 Invalid or misaligned data is reported. An unavailable entity or invalid
 attribute is shown as a warning. External text is rendered as text, not HTML.
 The producer handles price blending, SOC calculation and forecast freshness.
+
+### Cell styles
+
+External attributes and `series` templates can style individual cells. Define
+each style once under `styles` and refer to it by name:
+
+```yaml
+start: "2026-12-31T00:00:00Z"
+resolution_minutes: 30
+styles:
+  low:  {color: "#ffffff", background_color: "#b00020"}
+  high: {color: "#ffffff", background_color: "#2e7d32", font_size: "14px"}
+values:
+  - "38 %"                        # only text
+  - {value: "12 %", style: low}
+  - {value: "95 %", style: high}
+  - {style: low}                  # only the color
+  - null
+```
+
+In a Jinja template, only the entries that need a style have to be objects:
+
+```jinja
+{% set result.values = result.values + [{'value': label, 'style': 'low'} if low else label] %}
+```
+
+To style a whole column, set `style` on the card column instead:
+
+```yaml
+columns:
+  - type: data
+    name: Price
+    entity: sensor.example_prices
+    style:
+      color: "#666666"
+      font_size: 12px
+```
+
+Both accept `color`, `background_color` and `font_size` with the same limits as
+`mode_styles`. Each property is taken from the cell style, then `mode_styles`,
+then the column `style`, then the theme. A pending edit does not use the cell
+style. An unknown or invalid cell style shows a warning and the unstyled text.
+Templates in the default `slot` mode return text only; use
+`template_mode: series` for cell styles.
+
+Recorder does not store state attributes above 16,384 bytes. If a long styled
+series exceeds this, the card still works, but consider excluding the sensor
+from Recorder if its history is not needed.
 
 Edits use the revision-checked Home Assistant WebSocket action. A cell is saved
 500 ms after its last click, so cycling past other modes saves only the final
