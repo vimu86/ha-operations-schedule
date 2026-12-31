@@ -236,7 +236,7 @@ async def test_maximum_card_interaction_performance_and_accessibility(aiohttp_se
               button.click();
               const click = performance.now()-time;
               // Let the edit settle so the card submits it.
-              await new Promise(resolve => setTimeout(resolve, 600));
+              await new Promise(resolve => setTimeout(resolve, 1100));
               const updated = structuredClone(state);
               updated.state = "1"; updated.attributes.revision = 1;
               updated.attributes.devices[0].slots[0].mode = "charging";

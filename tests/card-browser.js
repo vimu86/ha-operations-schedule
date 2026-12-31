@@ -6,8 +6,8 @@ const assert = (condition, message) => { if (!condition) throw new Error(message
 const equal = (actual, expected, message) => assert(actual === expected, `${message}: ${actual} !== ${expected}`);
 const nativeSetTimeout = window.setTimeout;
 let editDelay = 0;
-// Save edits on the next tick unless a test exercises the real settling delay.
-window.setTimeout = (fn, delay, ...args) => nativeSetTimeout(fn, delay === 500 ? editDelay : delay, ...args);
+// Save edits in the running slot on the next tick unless a test exercises the real delay.
+window.setTimeout = (fn, delay, ...args) => nativeSetTimeout(fn, delay === 1000 ? editDelay : delay, ...args);
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const wait = delay => new Promise(resolve => nativeSetTimeout(resolve, delay));
 const id = "sensor.operations_schedule_household_plan";
@@ -634,36 +634,67 @@ test("Queue rapid clicks and use the confirmed revision for each request", async
   equal(f.calls[1].service_data.changes[0].slots[0].mode, "off", "queued mode");
 });
 
-test("Save only the final mode after cycling through intermediate modes", async () => {
-  editDelay = 500;
+test("Save only the final mode after cycling through modes in the running slot", async () => {
+  editDelay = 1000;
   try {
     const f = fixture();
     const modes = () => f.calls.map(call => call.service_data.changes[0].slots[0].mode);
     f.buttons()[0].click();
-    await wait(300);
+    await wait(600);
     f.buttons()[0].click();
-    await wait(300);
+    await wait(600);
     equal(f.calls.length, 0, "a further click did not restart the delay");
     assert(f.buttons()[0].textContent.includes("Off · Pending"), "final mode not shown as pending");
-    await wait(300);
+    await wait(600);
     equal(JSON.stringify(modes()), '["off"]', "saved modes");
     assert(f.buttons()[0].querySelector('.origin[title="Manual"]') !== null, "edit not committed");
   } finally { editDelay = 0; }
 });
 
-test("Save a settled cell at once when another cell is clicked or the card is removed", async () => {
-  editDelay = 500;
+test("Save other slots at once and merge clicks made during a save", async () => {
+  editDelay = 1000;
+  try {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const f = fixture();
+    const save = f.hass.callWS;
+    f.hass.callWS = async message => { await gate; return save(message); };
+    f.card.hass = {...f.hass};
+    const modes = () => f.calls.map(call => call.service_data.changes[0].slots[0].mode);
+    const label = () => f.buttons()[1].querySelector(".mode-label").textContent;
+    f.buttons()[1].click();
+    assert(f.buttons()[1].classList.contains("pending"), "pending outline missing");
+    assert(f.buttons()[1].getAttribute("aria-label").includes("Charging, Pending"), "pending state not accessible");
+    equal(label(), "Charging", "label during the save");
+    f.buttons()[1].click();
+    f.buttons()[1].click();
+    f.buttons()[1].click();
+    equal(label(), "Charging", "label after cycling");
+    f.buttons()[1].click();
+    equal(label(), "Off", "final label");
+    release();
+    await wait(100);
+    equal(JSON.stringify(modes()), '["charging","off"]', "saved modes");
+    assert(!f.buttons()[1].classList.contains("pending"), "edit not committed");
+  } finally { editDelay = 0; }
+});
+
+test("Save the running slot at once when another cell is clicked or the card is removed", async () => {
+  editDelay = 1000;
   try {
     const f = fixture();
     const starts = () => f.calls.map(call => call.service_data.changes[0].slots[0].start);
     f.buttons()[0].click();
-    f.buttons()[1].click();
     await tick();
-    equal(JSON.stringify(starts()), '["2026-10-25T00:00:00Z"]', "first cell not sent alone");
+    equal(f.calls.length, 0, "running slot sent without delay");
+    f.buttons()[1].click();
+    await wait(50);
+    equal(JSON.stringify(starts()), '["2026-10-25T00:00:00Z","2026-10-25T01:00:00Z"]', "cells not sent in order");
+    f.buttons()[0].click();
     f.card.remove();
     await tick();
-    equal(starts()[1], "2026-10-25T01:00:00Z", "edit lost when the card was removed");
-    equal(f.calls.length, 2, "edit sent twice");
+    equal(starts()[2], "2026-10-25T00:00:00Z", "edit lost when the card was removed");
+    equal(f.calls.length, 3, "edit sent twice");
   } finally { editDelay = 0; }
 });
 

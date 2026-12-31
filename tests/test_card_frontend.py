@@ -306,7 +306,7 @@ async def test_forecast_preserves_dashboard_scroll(
             for mode, value in [("Disabled", 40), ("Charging", 52.5), ("Unset", 40)]:
                 await target.click()
                 await target.filter(has_text=mode).wait_for()
-                await target.filter(has_text="Pending").wait_for(state="hidden")
+                await target.and_(card.locator("button:not(.pending)")).wait_for()
                 assert abs(await target.evaluate(position) - before) < 10, mode
                 publish("sensor.synthetic_forecast", [40] * index + [value] * (count - index))
                 await target.filter(has_text=str(value)).wait_for()

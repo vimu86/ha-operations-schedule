@@ -1,6 +1,7 @@
 const DAY_MS = 86400000;
 const REQUEST_TIMEOUT_MS = 15000;
-const EDIT_DELAY_MS = 500;
+// Only the running slot switches a device right away, so only its edits wait for further clicks.
+const CURRENT_SLOT_DELAY_MS = 1000;
 const MAX_TEMPLATE_BYTES = 32768;
 const MAX_SERIES_BYTES = 131072;
 const MAX_TEXT_BYTES = 512;
@@ -651,7 +652,7 @@ class OperationsScheduleCard extends HTMLElement {
     return {values, warnings};
   }
 
-  _queueEdit(device, slot, mode) {
+  _queueEdit(device, slot, mode, current) {
     if (this._blocked) return;
     const hadError = Boolean(this._error);
     this._error = "";
@@ -659,11 +660,11 @@ class OperationsScheduleCard extends HTMLElement {
     const sending = this._busy || this._awaiting ? this._queue[0] : null;
     this._queue = this._queue.filter(edit => edit === sending ||
       edit.device !== device.id || edit.start !== slot.start);
-    const edit = {device: device.id, start: slot.start, mode};
+    const edit = {device: device.id, start: slot.start, mode, current};
     this._queue.push(edit);
-    this._settling = edit;
     clearTimeout(this._editTimer);
-    this._editTimer = setTimeout(() => this._settleEdit(), EDIT_DELAY_MS);
+    this._settling = current ? edit : null;
+    if (current) this._editTimer = setTimeout(() => this._settleEdit(), CURRENT_SLOT_DELAY_MS);
     if (hadError) this._render();
     else this._refreshCell(device.id, slot.start);
     this._drain();
@@ -984,9 +985,10 @@ class OperationsScheduleCard extends HTMLElement {
               button.type = "button";
               button.dataset.device = column.id; button.dataset.start = slot.start; button.dataset.kind = "cycle";
               button.addEventListener("click", () => {
-                if (slot.instant + duration <= Date.now()) return;
+                const now = Date.now();
+                if (slot.instant + duration <= now) return;
                 const choices = [null, ...device.modes.map(item => item.id)];
-                this._queueEdit(device, slot, choices[(choices.indexOf(mode) + 1) % choices.length]);
+                this._queueEdit(device, slot, choices[(choices.indexOf(mode) + 1) % choices.length], slot.instant <= now);
               });
               cell.append(button);
               const draw = value => {
@@ -1010,7 +1012,8 @@ class OperationsScheduleCard extends HTMLElement {
                 button.replaceChildren();
                 if (column.template === undefined && text !== undefined && text !== "") button.append(element("span", text), element("br"));
                 else if (column.entity) button.append(element("span", "No display data", "sr-only"));
-                button.append(element("span", pending ? stateParts.join(" · ") : displayName, "mode-label"));
+                // Other slots save at once; the outline marks that without a short text change.
+                button.append(element("span", pending?.current ? stateParts.join(" · ") : displayName, "mode-label"));
                 if (mode !== null && !pending) {
                   const marker = element("span", value.source === "manual" ? "M" : "A", "origin");
                   marker.title = origin;

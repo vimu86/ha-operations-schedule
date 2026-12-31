@@ -509,22 +509,23 @@ Recorder does not store state attributes above 16,384 bytes. If a long styled
 series exceeds this, the card still works, but consider excluding the sensor
 from Recorder if its history is not needed.
 
-Edits use the revision-checked Home Assistant WebSocket action. A cell is saved
-500 ms after its last click, so cycling past other modes saves only the final
-one. Clicking another cell or leaving the dashboard view saves it at once;
-closing or reloading the browser page within that time can lose it. Edits
-are queued; they are not considered committed until the snapshot confirms
-the response. On a conflict or error the pending queue is discarded and the
-card refreshes the snapshot; review it before retrying. If refresh fails,
-editing remains blocked and a refresh button is offered. Action and snapshot
-requests time out after 15 seconds. A timed-out action may still complete:
-unsent edits are cleared and editing stays blocked until its request settles.
-You may refresh to inspect the snapshot while waiting, but an early snapshot
-does not prove the action failed. If the eventual response identifies a saved
-revision, the card will not unblock on an older snapshot. A rejected request
-can also have an uncertain outcome; reread the plan and revision before
-deliberately retrying. Reloading the dashboard does not cancel an in-flight
-action and can clear the card's temporary block.
+Edits use the revision-checked Home Assistant WebSocket action. A click in the
+running slot is saved 1 second after the last click, so cycling past other
+modes does not switch the device. Clicking another cell or leaving the
+dashboard view saves it at once; closing or reloading the browser page within
+that time can lose it. Clicks in other slots are saved immediately, so
+intermediate modes can be saved too. Edits are queued; they are not considered
+committed until the snapshot confirms the response. On a conflict or error the
+pending queue is discarded and the card refreshes the snapshot; review it
+before retrying. If refresh fails, editing remains blocked and a refresh button
+is offered. Action and snapshot requests time out after 15 seconds. A timed-out
+action may still complete: unsent edits are cleared and editing stays blocked
+until its request settles. You may refresh to inspect the snapshot while
+waiting, but an early snapshot does not prove the action failed. If the
+eventual response identifies a saved revision, the card will not unblock on an
+older snapshot. A rejected request can also have an uncertain outcome; reread
+the plan and revision before deliberately retrying. Reloading the dashboard
+does not cancel an in-flight action and can clear the card's temporary block.
 
 Horizontal scroll is retained through card refreshes, and ordinary selection
 changes and new template results update their cells without rebuilding the
