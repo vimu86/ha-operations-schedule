@@ -367,7 +367,7 @@ snapshot device on device columns. All columns in a row share a start instant.
 
 With `template_mode: series`, the template renders once and returns a compact
 series object with `start`, `resolution_minutes`, `values` and optional
-`styles`, as described below. Use `to_json` for JSON output. `plan` and (on a device
+`styles` and `day_summaries`, as described below. Use `to_json` for JSON output. `plan` and (on a device
 column) `device` are available, but `slot` is not. Values align by start
 instant; a missing or null value leaves a data cell blank or uses the default
 device label. An empty string deliberately hides the label. Numeric and text
@@ -528,6 +528,65 @@ then the column `style`, then the theme. A pending edit does not use the cell
 style. An unknown or invalid cell style shows a warning and the unstyled text.
 Templates in the default `slot` mode return text only; use
 `template_mode: series` for cell styles.
+
+### Day summary rows
+
+Set `day_summary_rows: true` on the card to show one extra row per day, for
+example with the average price or the expected solar energy. It is off by
+default. The row is labeled `Day` and stands above the slots of its day: below
+the date heading in the `consecutive` layout, below the column headers in the
+`side_by_side` layout.
+
+The card does not calculate anything. Each column shows the text that its
+attribute or `series` template supplies under `day_summaries`, by local date
+(`YYYY-MM-DD`) in the schedule time zone:
+
+```yaml
+start: "2026-12-31T00:00:00Z"
+resolution_minutes: 30
+styles:
+  low: {color: "#ffffff", background_color: "#b00020"}
+values: ["38 %", "12 %"]
+day_summaries:
+  "2026-12-31": "Min 12 %"                      # only text
+  "2027-01-01": {value: "Min 8 %", style: low}  # with a cell style
+```
+
+A card that uses such an attribute for the car and adds today's summary to the
+prices with a template:
+
+```yaml
+type: custom:operations-schedule-card
+schedule_id: household
+snapshot_entity: sensor.operations_schedule_household_plan
+day_summary_rows: true
+columns:
+  - type: device
+    id: car
+    entity: sensor.example_car_forecast
+    attribute: series
+  - type: data
+    name: Price
+    template_mode: series
+    template: >-
+      {{ dict(state_attr('sensor.example_prices', 'series'),
+              day_summaries={now().date() | string: 'Ø ' ~ states('sensor.example_average_price')})
+         | to_json }}
+```
+
+- Summaries accept the same entries as `values`: text, numbers, line breaks
+  and named styles. The column `style` applies as well, `mode_styles` do not.
+- Dates without a summary and columns without `day_summaries` stay blank;
+  dates that are not displayed are ignored. An invalid summary shows a warning
+  and leaves the slots unchanged.
+- Templates in the default `slot` mode have no summaries; use
+  `template_mode: series`.
+- The row is read-only and its cells are hidden together with their column.
+- With `start_at_current_hour: true` the supplied text is unchanged, so it can
+  still describe the whole day.
+
+Update the card on every installation before adding `day_summaries` to a
+sensor: older versions reject the whole series.
 
 Recorder does not store state attributes above 16,384 bytes. If a long styled
 series exceeds this, the card still works, but consider excluding the sensor

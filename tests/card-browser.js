@@ -1169,6 +1169,71 @@ test("Hide earlier hours while keeping completed slots read-only and series alig
   } finally { Date.now = clock; }
 });
 
+test("Show a summary row per day only when enabled, with supplied texts and styles", async () => {
+  const forecast = {...series([1]), styles: {low: {color: "#ffffff", background_color: "#b00020"}},
+    day_summaries: {"2026-10-25": {value: "Min 12 %\nMax 95 %", style: "low"}, "2026-10-26": 7, "2026-10-30": "later"}};
+  const prices = {...series([10]), day_summaries: {"2026-10-25": "Ø 28.1", "2026-10-26": null}};
+  const state = snapshot();
+  state.attributes.devices[0].slots = Array.from({length: 49}, () => ({mode: null, source: "unset"}));
+  const rows = f => [...f.root().querySelectorAll("tr.summary")];
+  const off = fixture({forecast, prices, snapshot: state});
+  equal(rows(off).length, 0, "enabled by default");
+  equal(off.root().querySelector(".warning"), null, "summaries of a disabled row reported");
+  for (const layout of ["consecutive", "side_by_side"]) {
+    const f = fixture({forecast, prices, snapshot: state, config: {...config(), days: 2, layout, day_summary_rows: true}});
+    equal(rows(f).length, 2, "summary rows");
+    equal(rows(f)[0].previousElementSibling?.className, layout === "consecutive" ? "date" : undefined, "position");
+    assert(rows(f)[0].nextElementSibling.cells[0].textContent.startsWith("02:00"), "first slot");
+    const [price, car] = [...rows(f)[0].cells].slice(1);
+    equal(price.textContent, "Ø 28.1", "text");
+    equal(car.textContent, "Min 12 %\nMax 95 %", "multi-line text");
+    equal(car.style.backgroundColor, "rgb(176, 0, 32)", "style");
+    equal(getComputedStyle(car).whiteSpace, "pre-line", "line breaks");
+    equal(rows(f)[1].cells[1].textContent, "No display data", "null summary");
+    equal(rows(f)[1].cells[2].textContent, "7", "number");
+    equal(rows(f)[0].querySelector("button"), null, "summary is not editable");
+    equal(f.root().querySelector(".warning"), null, "warning");
+  }
+});
+
+test("Update, hide and validate summary cells like other cells", async () => {
+  const c = {...config(), day_summary_rows: true, row_height: "30px"};
+  const f = fixture({config: c, prices: {...series([10]), day_summaries: {"2026-10-25": "old"}}});
+  const row = f.root().querySelector("tr.summary");
+  equal(row.style.height, "30px", "row height");
+  const show = data => {
+    f.hass.states = {...f.hass.states, "sensor.prices": {state: "ok", attributes: {series: data}}};
+    f.card.hass = {...f.hass};
+  };
+  show({...series([10]), day_summaries: {"2026-10-25": "<b>new</b>"}});
+  equal(row.cells[1].textContent, "<b>new</b>", "update");
+  assert(row.isConnected && !row.querySelector("b"), "rebuilt or rendered as HTML");
+  show(series([10]));
+  equal(row.cells[1].textContent, "No display data", "removed summary");
+  f.root().querySelector("button[data-column]").click();
+  assert(row.cells[1].classList.contains("collapsed"), "not hidden with its column");
+  row.cells[1].click();
+  assert(!row.cells[1].classList.contains("collapsed"), "strip does not restore the column");
+  for (const [bad, text] of [[["a"], "day_summaries"], [{"25.10.2026": "a"}, "day_summaries"],
+    [{"2026-10-25": [1]}, "invalid entry"], [{"2026-10-25": {value: "a", style: "none"}}, "unknown style"]]) {
+    show({...series([10]), day_summaries: bad});
+    assert(f.root().querySelector(".warning").textContent.includes(text), `not reported: ${text}`);
+    equal(f.root().querySelector("tbody tr:nth-child(2) td").textContent, "10", "slot values lost");
+  }
+  let rejected = false;
+  try { f.card.setConfig({...c, day_summary_rows: "yes"}); } catch { rejected = true; }
+  assert(rejected, "invalid option accepted");
+});
+
+test("Show summaries from a series template", async () => {
+  let emit;
+  const c = {...config(), day_summary_rows: true, columns: [{type: "data", template_mode: "series", template: "x"}]};
+  const f = fixture({config: c, connection: {subscribeMessage(callback) { emit = callback; return Promise.resolve(() => {}); }}});
+  const cell = f.root().querySelector("tr.summary td");
+  emit({result: {...series([1]), day_summaries: {"2026-10-25": "12 kWh"}}});
+  equal(cell.textContent, "12 kWh", "template summary");
+});
+
 const realNow = Date.now;
 Date.now = () => Date.parse(start);
 const results = [];

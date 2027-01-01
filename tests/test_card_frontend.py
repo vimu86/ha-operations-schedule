@@ -5,9 +5,11 @@ import json
 import os
 import re
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import yaml
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from playwright.async_api import async_playwright
 from test_configuration import DOMAIN, schedule
 from test_plan import SNAPSHOT
@@ -355,6 +357,47 @@ async def test_readme_cell_styles(
                     ) for row in (1, 2, 3)
                 ]
                 assert colors == ["rgb(176, 0, 32)", "rgb(46, 125, 50)", "rgb(176, 0, 32)"]
+            assert await page.locator("operations-schedule-card .warning").count() == 0
+        finally:
+            await browser.close()
+
+
+async def test_readme_day_summaries(
+    hass, hass_storage, hass_access_token, aiohttp_client, socket_enabled
+):
+    """Show the README day summaries through an attribute and a real template."""
+    config = schedule()
+    config["days"] = 1
+    section = (ROOT / "README.md").read_text(encoding="utf-8").split("### Day summary rows", 1)[1]
+    example, card = map(yaml.safe_load, re.findall(r"```yaml\n(.*?)\n```", section, re.DOTALL)[:2])
+    base, script = await _schedule_dashboard(
+        hass, hass_storage, hass_access_token, aiohttp_client, config, {
+            "day_summary_rows": card["day_summary_rows"],
+            "columns": card["columns"],
+        },
+    )
+    snapshot = hass.states.get(SNAPSHOT).attributes
+    example["start"] = snapshot["start"]
+    today = dt_util.parse_datetime(snapshot["start"]).astimezone(ZoneInfo(snapshot["time_zone"]))
+    example["day_summaries"] = {today.date().isoformat(): example["day_summaries"]["2027-01-01"]}
+    hass.states.async_set("sensor.example_car_forecast", "ready", {"series": example})
+    prices = {key: example[key] for key in ("start", "resolution_minutes")} | {"values": [28.1]}
+    hass.states.async_set("sensor.example_prices", "ready", {"series": prices})
+    hass.states.async_set("sensor.example_average_price", "28.1")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(
+            executable_path=os.environ.get("OPERATIONS_SCHEDULE_CHROMIUM"), chromium_sandbox=True,
+        )
+        try:
+            page = await browser.new_page()
+            await page.add_init_script(script)
+            await page.goto(base + "/schedule-test/schedule")
+            cells = page.locator("operations-schedule-card tr.summary td")
+            await cells.nth(0).filter(has_text="Min 8 %").wait_for()
+            assert await cells.nth(0).evaluate(
+                "cell => getComputedStyle(cell).backgroundColor"
+            ) == "rgb(176, 0, 32)"
+            await cells.nth(1).filter(has_text="Ø 28.1").wait_for()
             assert await page.locator("operations-schedule-card .warning").count() == 0
         finally:
             await browser.close()

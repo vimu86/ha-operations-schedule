@@ -211,6 +211,9 @@ class OperationsScheduleCard extends HTMLElement {
     if (config.start_at_current_hour !== undefined && typeof config.start_at_current_hour !== "boolean") {
       throw new Error("start_at_current_hour must be a boolean");
     }
+    if (config.day_summary_rows !== undefined && typeof config.day_summary_rows !== "boolean") {
+      throw new Error("day_summary_rows must be a boolean");
+    }
     if (config.layout !== undefined && !["side_by_side", "consecutive"].includes(config.layout)) {
       throw new Error("layout must be side_by_side or consecutive");
     }
@@ -614,44 +617,45 @@ class OperationsScheduleCard extends HTMLElement {
 
   _series(column, index, formatter, starts, min, max) {
     const values = new Map();
+    const summaries = new Map();
     const warnings = [];
     const templated = column.template !== undefined;
     let series;
     let outdated = new Set();
     if (templated) {
       const entry = this._templates[index];
-      if (entry?.error) return {values, warnings: [`${column.name || column.id || "Template"}: ${entry.error}`]};
-      if (!entry?.hasResult) return {values, warnings};
+      if (entry?.error) return {values, summaries, warnings: [`${column.name || column.id || "Template"}: ${entry.error}`]};
+      if (!entry?.hasResult) return {values, summaries, warnings};
       series = entry.result;
       if (column.type === "device") outdated = this._changedSelections(column.id, entry.snapshot);
     } else {
-      if (!column.entity) return {values, warnings};
+      if (!column.entity) return {values, summaries, warnings};
       const state = this._hass.states[column.entity];
       if (!state || ["unavailable", "unknown"].includes(state.state)) {
-        return {values, warnings: [`${column.name || column.entity}: data entity unavailable`]};
+        return {values, summaries, warnings: [`${column.name || column.entity}: data entity unavailable`]};
       }
       series = state.attributes[column.attribute || "series"];
     }
     const label = column.name || column.id || column.entity || "Template";
     if (!series || typeof series !== "object" || Array.isArray(series) ||
-        !Object.keys(series).every(key => ["start", "resolution_minutes", "values", "styles"].includes(key)) ||
+        !Object.keys(series).every(key => ["start", "resolution_minutes", "values", "styles", "day_summaries"].includes(key)) ||
         (Object.hasOwn(series, "styles") && (!series.styles || typeof series.styles !== "object" || Array.isArray(series.styles))) ||
         !Object.hasOwn(series, "start") || !Object.hasOwn(series, "resolution_minutes") ||
         !Object.hasOwn(series, "values") ||
         ![15, 30, 60].includes(series.resolution_minutes) ||
         !Array.isArray(series.values) || series.values.length > 512) {
-      return {values, warnings: [`${label}: invalid data series`]};
+      return {values, summaries, warnings: [`${label}: invalid data series`]};
     }
     let start;
     try {
       start = parseTimestamp(series.start, formatter);
     } catch (error) {
-      return {values, warnings: [`${label}: ${error.message}`]};
+      return {values, summaries, warnings: [`${label}: ${error.message}`]};
     }
     const last = start + Math.max(0, series.values.length - 1) * series.resolution_minutes * 60000;
     if (!Number.isSafeInteger(last) || !Number.isFinite(new Date(last).getTime()) ||
         new Date(last).getUTCFullYear() > 9999 || new Date(last).getUTCFullYear() < 1) {
-      return {values, warnings: [`${label}: invalid series range`]};
+      return {values, summaries, warnings: [`${label}: invalid series range`]};
     }
     const styles = new Map();
     for (const [name, style] of Object.entries(series.styles || {})) {
@@ -663,35 +667,50 @@ class OperationsScheduleCard extends HTMLElement {
         warnings.push(`${label}: style ${name}: ${error.message}`);
       }
     }
+    const parseEntry = item => {
+      let entry = item, style;
+      if (item !== null && typeof item === "object") {
+        if (Array.isArray(item) || !Object.keys(item).length ||
+            !Object.keys(item).every(key => ["value", "style"].includes(key)) ||
+            (item.style !== undefined && item.style !== null && typeof item.style !== "string")) throw new Error("invalid entry");
+        entry = item.value ?? null;
+        if (typeof item.style === "string") {
+          if (!styles.has(item.style)) warnings.push(`${label}: unknown style: ${item.style.slice(0, 64)}`);
+          style = styles.get(item.style);
+        }
+      }
+      if (entry !== null && !["string", "number"].includes(typeof entry) ||
+          (typeof entry === "number" && (!Number.isFinite(entry) ||
+            (Number.isInteger(entry) && !Number.isSafeInteger(entry))))) throw new Error("invalid entry");
+      if (templated && encoder.encode(String(entry)).length > MAX_TEXT_BYTES) throw new Error("entry is too large");
+      return {text: entry === null ? undefined : String(entry), style};
+    };
+    if (this._config.day_summary_rows && Object.hasOwn(series, "day_summaries")) {
+      const days = series.day_summaries;
+      if (!days || typeof days !== "object" || Array.isArray(days) ||
+          !Object.keys(days).every(date => /^\d{4}-\d\d-\d\d$/.test(date))) {
+        warnings.push(`${label}: day_summaries must map dates (YYYY-MM-DD) to texts`);
+      } else {
+        for (const [date, item] of Object.entries(days)) {
+          try { summaries.set(date, parseEntry(item)); } catch (error) { warnings.push(`${label}: summary ${date}: ${error.message}`); }
+        }
+      }
+    }
     for (const [index, item] of series.values.entries()) {
       if (item === null) continue;
       try {
-        let entry = item, style;
-        if (typeof item === "object") {
-          if (Array.isArray(item) || !Object.keys(item).length ||
-              !Object.keys(item).every(key => ["value", "style"].includes(key)) ||
-              (item.style !== undefined && item.style !== null && typeof item.style !== "string")) throw new Error("invalid entry");
-          entry = item.value ?? null;
-          if (typeof item.style === "string") {
-            if (!styles.has(item.style)) warnings.push(`${label}: unknown style: ${item.style.slice(0, 64)}`);
-            style = styles.get(item.style);
-          }
-        }
-        if (entry !== null && !["string", "number"].includes(typeof entry) ||
-            (typeof entry === "number" && (!Number.isFinite(entry) ||
-              (Number.isInteger(entry) && !Number.isSafeInteger(entry))))) throw new Error("invalid entry");
-        if (templated && encoder.encode(String(entry)).length > MAX_TEXT_BYTES) throw new Error("entry is too large");
+        const entry = parseEntry(item);
         const instant = start + index * series.resolution_minutes * 60000;
         if (!Number.isSafeInteger(instant) || !Number.isFinite(new Date(instant).getTime())) throw new Error("invalid series range");
         if (instant < min || instant >= max) continue;
         if (!starts.has(instant)) throw new Error("timestamp is not aligned to a slot");
-        if (!outdated.has(instant)) values.set(instant, {text: entry === null ? undefined : String(entry), style});
+        if (!outdated.has(instant)) values.set(instant, entry);
       } catch (error) {
         warnings.push(`${label}: ${error.message}`);
-        if (templated) return {values: new Map(), warnings};
+        if (templated) return {values: new Map(), summaries, warnings};
       }
     }
-    return {values, warnings};
+    return {values, summaries, warnings};
   }
 
   _queueEdit(device, slot, mode, current) {
@@ -958,6 +977,7 @@ class OperationsScheduleCard extends HTMLElement {
       .collapsed { box-sizing:border-box; width:14px !important; min-width:14px; max-width:14px; padding-left:0 !important; padding-right:0 !important; overflow:hidden; font-size:0 !important; cursor:pointer; }
       td.collapsed > * { display:none; }
       .collapsed button[data-column]::before { content:"›"; font-size:14px; }
+      tr.summary > * { background:var(--secondary-background-color,#eee); font-weight:bold; white-space:pre-line; }
       .warning { color:var(--error-color,#b00020); margin:8px 0; }
       .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
       @media(max-width:600px) { ha-card { padding:8px; } .days { gap:8px; } }
@@ -1008,6 +1028,7 @@ class OperationsScheduleCard extends HTMLElement {
         visible[0].instant, visible.at(-1).instant + duration);
       const series = this._config.columns.map(readSeries);
       const displayCells = series.map(() => new Map());
+      const summaryCells = series.map(() => new Map());
       const warning = element("div", undefined, "warning");
       warning.setAttribute("role", "status");
       const updateWarnings = () => {
@@ -1043,6 +1064,12 @@ class OperationsScheduleCard extends HTMLElement {
       const tableWidth = configured === undefined ? (timeWidth && widths.every(Boolean) ? "auto" : "")
         : configured === "auto" || String(configured).endsWith("%") ? configured : width(configured);
       const columnKeys = this._columnKeys();
+      const drawText = (cell, column, item) => {
+        const value = item?.text;
+        applyStyle(cell, cell, column.style, item?.style);
+        if (value !== undefined && value !== "") cell.textContent = value;
+        else cell.replaceChildren(element("span", "No display data", "sr-only"));
+      };
       let tableCount = 0;
       const makeTable = () => {
         const tableIndex = tableCount++;
@@ -1087,6 +1114,22 @@ class OperationsScheduleCard extends HTMLElement {
           heading.scope = "rowgroup";
           dateRow.append(heading); body.append(dateRow);
         }
+        if (this._config.day_summary_rows) {
+          const row = element("tr", undefined, "summary");
+          if (rowHeight) { row.classList.add("fixed-height"); row.style.height = rowHeight; }
+          const heading = element("th", "Day", timeWidth ? "sized" : "");
+          heading.scope = "row";
+          row.append(heading);
+          this._config.columns.forEach((column, index) => {
+            const cell = element("td", undefined, widths[index] ? "sized" : "");
+            const draw = item => drawText(cell, column, item);
+            summaryCells[index].set(date, draw);
+            draw(series[index].summaries.get(date));
+            if (this._collapsed.has(columnKeys[index])) markCollapsed(cell, true);
+            row.append(cell);
+          });
+          body.append(row);
+        }
         const counts = new Map();
         for (const slot of daySlots) counts.set(slot.label, (counts.get(slot.label) || 0) + 1);
         for (const slot of slots) {
@@ -1103,14 +1146,9 @@ class OperationsScheduleCard extends HTMLElement {
             const cell = element("td", undefined, `${column.type}${widths[index] ? " sized" : ""}`);
             let entry = series[index].values.get(slot.instant);
             if (column.type === "data") {
-              const drawText = item => {
-                const value = item?.text;
-                applyStyle(cell, cell, column.style, item?.style);
-                if (value !== undefined && value !== "") cell.textContent = value;
-                else cell.replaceChildren(element("span", "No display data", "sr-only"));
-              };
-              displayCells[index].set(slot.instant, drawText);
-              drawText(entry);
+              const draw = item => drawText(cell, column, item);
+              displayCells[index].set(slot.instant, draw);
+              draw(entry);
             } else {
               const device = devices.get(column.id);
               let stored = deviceSlots.get(column.id).get(slot.start);
@@ -1198,6 +1236,10 @@ class OperationsScheduleCard extends HTMLElement {
           for (const [instant, draw] of displayCells[index]) {
             const value = next.values.get(instant);
             if (!sameEntry(value, series[index].values.get(instant))) draw(value);
+          }
+          for (const [date, draw] of summaryCells[index]) {
+            const value = next.summaries.get(date);
+            if (!sameEntry(value, series[index].summaries.get(date))) draw(value);
           }
           series[index] = next;
         });
