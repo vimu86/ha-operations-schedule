@@ -13,8 +13,9 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_when_setup
 
 from .card import async_register_card
-from .config import normalize_schedules, validate_domain
+from .config import normalize_schedules, normalize_snapshots, validate_domain
 from .coordinator import ScheduleCoordinator
+from .snapshots import SNAPSHOTS, SnapshotManager
 
 DOMAIN = "operations_schedule"
 NO_SCHEDULES_ISSUE = "no_schedules"
@@ -78,7 +79,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     schedules = normalize_schedules(settings)
     coordinator = ScheduleCoordinator(hass, schedules)
     await coordinator.async_start()
+    snapshots = SnapshotManager(hass, coordinator, normalize_snapshots(settings))
+    await snapshots.async_load()
     hass.data[DOMAIN] = coordinator
+    hass.data[SNAPSHOTS] = snapshots
     entry.runtime_data = coordinator
 
     registry = er.async_get(hass)
@@ -110,11 +114,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         forwarded = True
+        entry.async_on_unload(snapshots.async_start())
     finally:
         if not forwarded:
             await coordinator.async_stop()
             hass.services.async_remove(DOMAIN, "update_slots")
             hass.data.pop(DOMAIN, None)
+            hass.data.pop(SNAPSHOTS, None)
     return True
 
 
@@ -127,4 +133,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
     hass.services.async_remove(DOMAIN, "update_slots")
     hass.data.pop(DOMAIN, None)
+    hass.data.pop(SNAPSHOTS, None)
     return True

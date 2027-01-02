@@ -404,3 +404,50 @@ async def test_maximum_card_interaction_performance_and_accessibility(aiohttp_se
             )
         finally:
             await browser.close()
+
+
+async def test_unset_label_can_be_hidden(aiohttp_server, socket_enabled):
+    """Leave out only the visible word "Unset", also after a cell was changed."""
+    app = web.Application()
+    app.router.add_static("/", Path(__file__).parents[1])
+    server = await aiohttp_server(app)
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(
+            executable_path=os.environ.get("OPERATIONS_SCHEDULE_CHROMIUM"), chromium_sandbox=True
+        )
+        try:
+            page = await browser.new_page()
+            await page.goto(str(server.make_url("/tests/card-browser.html")))
+            await page.wait_for_function("document.body.dataset.failures !== undefined")
+            result = await page.evaluate("""() => {
+              const start = Date.parse("2026-12-29T00:00:00Z");
+              Date.now = () => start - 60000;
+              const slots = Array.from({length:48}, () => ({mode:null, source:"unset"}));
+              slots[1] = {mode:"charging", source:"manual"};
+              const plan = {state:"0", attributes:{schedule_id:"household", revision:0, time_zone:"UTC",
+                start:"2026-12-29T00:00:00Z", resolution_minutes:30, devices:[{id:"car", name:"Car",
+                  modes:[{id:"charging",name:"Charging"}], slots}]}};
+              const soc = {state:"1", attributes:{data:{start:"2026-12-29T00:00:00Z",
+                resolution_minutes:30, values:["80", "81", null, ...Array(45).fill("82")]}}};
+              const render = hide_unset => {
+                const card = document.createElement("operations-schedule-card");
+                card.setConfig({schedule_id:"household", snapshot_entity:"sensor.plan", days:1, hide_unset,
+                  columns:[{type:"device", id:"car", entity:"sensor.soc", attribute:"data"}]});
+                document.querySelector("#fixture").append(card);
+                card.hass = {states:{"sensor.plan":plan, "sensor.soc":soc}};
+                return [...card.shadowRoot.querySelectorAll("button[data-kind=cycle]")].slice(0, 3)
+                  .map(cell => [cell.innerText, cell.getAttribute("aria-label").includes("Unset"),
+                                cell.querySelectorAll("br").length]);
+              };
+              let error;
+              try { render("yes"); } catch (err) { error = err.message; }
+              return [render(undefined), render(true), error];
+            }""")
+        finally:
+            await browser.close()
+    shown, hidden, error = result
+    assert [row[0].split("\n")[:2] for row in shown[:2]] == [["80", "Unset"], ["81", "Charging"]]
+    assert hidden[0] == ["80", True, 0]
+    assert hidden[1] == shown[1]
+    assert "Unset" in shown[2][0] and "Unset" not in hidden[2][0] and hidden[2][1]
+    assert error == "hide_unset must be a boolean"

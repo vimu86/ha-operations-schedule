@@ -214,6 +214,9 @@ class OperationsScheduleCard extends HTMLElement {
     if (config.day_summary_rows !== undefined && typeof config.day_summary_rows !== "boolean") {
       throw new Error("day_summary_rows must be a boolean");
     }
+    if (config.hide_unset !== undefined && typeof config.hide_unset !== "boolean") {
+      throw new Error("hide_unset must be a boolean");
+    }
     if (config.layout !== undefined && !["side_by_side", "consecutive"].includes(config.layout)) {
       throw new Error("layout must be side_by_side or consecutive");
     }
@@ -1193,10 +1196,14 @@ class OperationsScheduleCard extends HTMLElement {
                 button.title = completed ? "Completed slot" : "";
                 button.setAttribute("aria-label", `${device.name}, ${date} ${label}, ${stateParts.join(", ")}${column.template !== undefined ? "" : text === undefined || text === "" ? ", no display data" : `, ${text}`}. ${completed ? "Completed slot" : "Cycle mode"}`);
                 button.replaceChildren();
-                if (column.template === undefined && text !== undefined && text !== "") button.append(element("span", text), element("br"));
+                const showLabel = mode !== null || hasTemplateText || pending?.current || !this._config.hide_unset;
+                if (column.template === undefined && text !== undefined && text !== "") {
+                  button.append(element("span", text));
+                  if (showLabel) button.append(element("br"));
+                }
                 else if (column.entity) button.append(element("span", "No display data", "sr-only"));
                 // Other slots save at once; the outline marks that without a short text change.
-                button.append(element("span", pending?.current ? stateParts.join(" · ") : displayName, "mode-label"));
+                if (showLabel) button.append(element("span", pending?.current ? stateParts.join(" · ") : displayName, "mode-label"));
                 if (mode !== null && !pending) {
                   const marker = element("span", value.source === "manual" ? "M" : "A", "origin");
                   marker.title = origin;

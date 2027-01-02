@@ -1,6 +1,8 @@
 """Schedule snapshot and current-mode sensors."""
 
-from homeassistant.components.sensor import SensorEntity
+from datetime import datetime
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import MATCH_ALL, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
@@ -9,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .config import NOT_SELECTED, DeviceConfig
 from .coordinator import ScheduleCoordinator, ScheduleRuntime
 from .plan import slot_key
+from .snapshots import SNAPSHOTS, SnapshotManager, SnapshotRuntime
 
 
 async def async_setup_entry(
@@ -24,6 +27,8 @@ async def async_setup_entry(
         entities.extend(
             ModeSensor(coordinator, runtime, device) for device in runtime.config.devices
         )
+    snapshots: SnapshotManager = hass.data[SNAPSHOTS]
+    entities.extend(ColumnSnapshotSensor(item) for items in snapshots.items.values() for item in items)
     async_add_entities(entities)
 
 
@@ -111,3 +116,38 @@ class PlanSensor(ScheduleSensor):
     @property
     def extra_state_attributes(self) -> dict | None:
         return self.runtime.plan.snapshot() if self.available and self.runtime.plan is not None else None
+
+
+class ColumnSnapshotSensor(SensorEntity):
+    """The latest numeric copy of one column; the state is the time it was taken."""
+
+    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:camera-timer"
+
+    def __init__(self, item: SnapshotRuntime) -> None:
+        self.item = item
+        self._attr_name = item.config.name
+        self._attr_unique_id = f"schedule:{item.schedule_id}:column_snapshot:{item.config.id}"
+
+    async def async_added_to_hass(self) -> None:
+        """Follow new snapshots."""
+        await super().async_added_to_hass()
+        self.item.listeners.add(self.async_write_ha_state)
+        self.async_on_remove(lambda: self.item.listeners.discard(self.async_write_ha_state))
+
+    @property
+    def native_value(self) -> datetime | None:
+        content = self.item.content
+        return datetime.fromisoformat(content["created"]) if content else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        content = self.item.content or {}
+        return {
+            "schedule_id": self.item.schedule_id,
+            "snapshot_id": self.item.config.id,
+            "reason": content.get("reason"),
+            "unit": content.get("unit"),
+            "data": content.get("data", []),
+        }

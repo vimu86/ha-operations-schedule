@@ -9,6 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import ScheduleCoordinator, ScheduleRuntime
 from .saved import SAVE_SLOTS
+from .snapshots import SNAPSHOTS, SnapshotManager
 
 
 async def async_setup_entry(
@@ -18,11 +19,14 @@ async def async_setup_entry(
 ) -> None:
     """Create the buttons of each configured schedule."""
     coordinator: ScheduleCoordinator = entry.runtime_data
+    snapshots: SnapshotManager = hass.data[SNAPSHOTS]
     entities: list[ButtonEntity] = []
     for runtime in coordinator.schedules.values():
         entities.extend(SaveButton(coordinator, runtime, slot) for slot in SAVE_SLOTS)
         entities.extend(LoadButton(coordinator, runtime, slot) for slot in SAVE_SLOTS)
         entities.append(ResetButton(coordinator, runtime))
+        if runtime.config.id in snapshots.items:
+            entities.append(SnapshotButton(coordinator, runtime, snapshots))
     async_add_entities(entities)
 
 
@@ -118,3 +122,19 @@ class ResetButton(ScheduleButton):
     async def async_press(self) -> None:
         """Clear the schedule."""
         await self.coordinator.async_clear(self.runtime.config.id, self._context)
+
+
+class SnapshotButton(ScheduleButton):
+    """Take the configured column snapshots now."""
+
+    _attr_icon = "mdi:camera"
+
+    def __init__(
+        self, coordinator: ScheduleCoordinator, runtime: ScheduleRuntime, snapshots: SnapshotManager
+    ) -> None:
+        super().__init__(coordinator, runtime, "take_snapshot")
+        self.snapshots = snapshots
+
+    async def async_press(self) -> None:
+        """Replace the snapshots by new ones."""
+        await self.snapshots.async_take(self.runtime.config.id)

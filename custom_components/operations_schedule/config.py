@@ -1,13 +1,17 @@
 """Validate and normalize Operations Schedule configuration."""
 
 from dataclasses import dataclass
+from datetime import time
 from typing import Any
 
 import probatio
 from homeassistant.const import MAX_LENGTH_STATE_STATE, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.template import Template
 
 NOT_SELECTED = "not_selected"
+# Leaves time after midnight for the forecasts to move to the new day.
+DEFAULT_SNAPSHOT_TIME = time(0, 6)
 RESERVED_MODE_IDS = frozenset({NOT_SELECTED, STATE_UNKNOWN, STATE_UNAVAILABLE})
 
 
@@ -37,6 +41,17 @@ class ScheduleConfig:
     resolution_minutes: int
     days: int
     devices: tuple[DeviceConfig, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotConfig:
+    """A column of which numeric copies are kept."""
+
+    id: str
+    name: str
+    template: Template
+    device: str | None
+    daily_time: time
 
 
 def _id(value: Any) -> str:
@@ -73,6 +88,14 @@ DEVICE_SCHEMA = probatio.Schema(
         probatio.Required("modes"): [MODE_SCHEMA],
     }
 )
+SNAPSHOT_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("id"): _id,
+        probatio.Required("name"): _name,
+        probatio.Required("template"): cv.template,
+        probatio.Optional("device"): _id,
+    }
+)
 SCHEDULE_SCHEMA = probatio.Schema(
     {
         probatio.Required("id"): _id,
@@ -80,6 +103,8 @@ SCHEDULE_SCHEMA = probatio.Schema(
         probatio.Required("resolution_minutes"): _resolution,
         probatio.Required("days"): _days,
         probatio.Required("devices"): [DEVICE_SCHEMA],
+        probatio.Optional("snapshots"): [SNAPSHOT_SCHEMA],
+        probatio.Optional("snapshot_time"): cv.time,
     }
 )
 
@@ -118,6 +143,12 @@ def validate_domain(value: Any) -> dict[str, Any]:
         if not 1 <= len(devices) <= 9:
             raise probatio.Invalid("A schedule must have 1 to 9 devices")
         _unique_ids(devices, "device")
+        snapshots = schedule.get("snapshots", [])
+        _unique_ids(snapshots, "snapshot")
+        device_ids = {device["id"] for device in devices}
+        for snapshot in snapshots:
+            if snapshot.get("device") not in device_ids | {None}:
+                raise probatio.Invalid(f"Unknown snapshot device: {snapshot['device']}")
         for device in devices:
             modes = device["modes"]
             if not 1 <= len(modes) <= 9:
@@ -155,3 +186,17 @@ def normalize_schedules(data: dict[str, Any]) -> tuple[ScheduleConfig, ...]:
         )
         for schedule in data.get("schedules", [])
     )
+
+
+def normalize_snapshots(data: dict[str, Any]) -> dict[str, tuple[SnapshotConfig, ...]]:
+    """Return the snapshots of each schedule; they are not part of its plan."""
+    return {
+        schedule["id"]: tuple(
+            SnapshotConfig(
+                item["id"], item["name"], item["template"], item.get("device"),
+                schedule.get("snapshot_time", DEFAULT_SNAPSHOT_TIME),
+            )
+            for item in schedule.get("snapshots", [])
+        )
+        for schedule in data.get("schedules", [])
+    }

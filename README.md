@@ -213,6 +213,59 @@ The slots are stored in `.storage/operations_schedule_saved.<schedule ID>` and
 survive restarts and both kinds of reset. An unreadable file is left untouched,
 and saving and loading report an error until it is repaired or removed.
 
+## Column snapshots
+
+A snapshot is a numeric copy of a column. It shows later what the schedule
+expected, to compare it with the recorded history. List the columns under the
+schedule:
+
+```yaml
+operations_schedule:
+  schedules:
+    - id: household
+      # name, resolution_minutes, days and devices as above
+      snapshot_time: "00:06"              # optional, local time; keep the quotes
+      snapshots:
+        - id: battery
+          name: OSP Snapshot Battery      # creates sensor.osp_snapshot_battery
+          device: home_battery            # optional: also stores the planned modes
+          template: >
+            {{ {'start': state_attr('sensor.battery_forecast', 'data').start,
+                'resolution_minutes': 30,
+                'unit': '%',
+                'values': state_attr('sensor.battery_forecast', 'numbers')} }}
+```
+
+The template returns a mapping, or its JSON, with `start`,
+`resolution_minutes`, `values` and optionally `unit`. It can use the same data
+as a card column, but the values must be numbers, numeric strings or null;
+labels such as `82 %` are rejected. `start` must be the start of the schedule's
+first day. Values after its last day are left out. The template is evaluated
+only when a snapshot is taken.
+
+Snapshots are taken every day within a minute after `snapshot_time`. The
+default of 00:06 gives forecasts time to move to the new day. If that fails or Home Assistant is not running, the integration tries
+again every minute and logs a warning after 10 failures. The button
+`button.operations_schedule_<schedule name>_take_snapshot` takes all snapshots
+of a schedule at once. If a column fails, the button reports it and that
+column keeps its previous snapshot.
+
+The state of the sensor is the time of the snapshot. Its attributes are
+`unit`, `reason` (`daily` or `manual`) and `data`:
+
+```yaml
+data:
+  - timestamp: "2026-12-29T00:00:00+01:00"   # start of the slot
+    value: 82
+    mode: charging                           # only with device; null if unset
+```
+
+A snapshot contains the whole column, including slots that had already passed
+when it was taken. Each sensor holds only the latest snapshot, also after a
+restart. Recorder keeps the earlier ones for its usual time, as long as the
+attributes are smaller than its limit of 16 KiB. That is enough for three days
+with 30-minute slots, but not for three days with 15-minute slots.
+
 ## Updating a plan
 
 Read `revision`, `generation` (when present), and `devices` from the same live snapshot before
@@ -365,6 +418,10 @@ mode_styles:
       background_color: "#245aa8"
       font_size: "16px"
 ```
+
+Set `hide_unset: true` to leave out the word "Unset" in empty cells. They then
+show only the text of their `entity`, if any. Screen readers still announce
+"Unset".
 
 ### Card-local templates
 
