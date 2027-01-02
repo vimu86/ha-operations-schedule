@@ -26,7 +26,7 @@ from homeassistant.helpers import (
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import async_test_home_assistant
 from test_configuration import schedule
-from test_plan import choice, stored_plan
+from test_plan import BUTTONS, choice, stored_plan
 
 DOMAIN = "operations_schedule"
 async def setup_instance(hass: HomeAssistant, settings: dict | None = None) -> None:
@@ -183,8 +183,8 @@ def test_full_process_restart_restores_plan_and_entity_registry(
     assert {unique_id for unique_id, _ in registries[0]} == {
         "schedule:household:snapshot", "schedule:household:device:car",
         "schedule:household:first_tap_needs_long",
-    }
-    assert len(registries[0]) == 3
+    } | {f"schedule:household:{action}" for action in BUTTONS}
+    assert len(registries[0]) == 12
     assert registries[0] == registries[1]
     saved = json.loads(plan_path.read_text(encoding="utf-8"))
     assert saved["revision"] == (9 if scenario == "action" else 8)

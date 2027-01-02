@@ -142,7 +142,8 @@ and the coordinator retries.
 ## Plans, sensors and Recorder
 
 Each configured schedule creates one snapshot sensor, one current-mode
-sensor per device and one switch for the card's touch protection. The
+sensor per device, one switch for the card's touch protection and nine
+[buttons to save, load and reset selections](#save-load-and-reset-buttons). The
 snapshot contains the revision, a shared UTC start and all device slots;
 each slot contains a mode and source (`manual`, `algorithm` or `unset`).
 A snapshot also includes the schedule's `name`, `time_zone` and
@@ -180,6 +181,37 @@ reloads storage and requires a successful write before publishing again. It
 does not assume the failure rolled back. After a crash or power loss, either
 the previous state (including no file on an initial write) or the new file
 may survive. A restart loads and validates the file that exists.
+
+## Save, load and reset buttons
+
+Each schedule has nine buttons, here for a schedule named "Household":
+
+| Button | Press |
+| --- | --- |
+| `button.operations_schedule_household_save_to_slot1` … `slot4` | Saves all selections, replacing what the slot contained |
+| `button.operations_schedule_household_load_from_slot1` … `slot4` | Replaces the selections by the saved ones |
+| `button.operations_schedule_household_reset` | Removes all selections; the saved slots stay |
+
+- A slot stores the day's position (today, tomorrow, …) and the local time, not
+  the date. A plan saved on Monday and loaded on Thursday starts on Thursday;
+  a plan saved before midnight and loaded after it therefore moves by one day.
+- Loading replaces the running and all later slots, also with "not selected".
+  Completed slots do not change. Each selection keeps its origin (`manual` or
+  `algorithm`).
+- Selections of devices, modes or days that no longer exist are left out. A
+  slot saved with another `resolution_minutes` cannot be loaded.
+- Loading an empty slot reports an error and changes nothing. The attribute
+  `saved_at` of the save and load buttons shows when a slot was last saved.
+- Buttons act at once without asking. To confirm first, use the `confirmation`
+  option of the dashboard's tap action.
+- Loading and resetting are ordinary plan changes: they increase the revision
+  and fire `operations_schedule_plan_changed` with source `manual`. Unlike the
+  reset under **Configure**, the reset button does not create a `generation`
+  and cannot repair invalid stored plans.
+
+The slots are stored in `.storage/operations_schedule_saved.<schedule ID>` and
+survive restarts and both kinds of reset. An unreadable file is left untouched,
+and saving and loading report an error until it is repaired or removed.
 
 ## Updating a plan
 

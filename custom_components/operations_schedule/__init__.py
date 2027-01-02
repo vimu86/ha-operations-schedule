@@ -20,7 +20,7 @@ DOMAIN = "operations_schedule"
 NO_SCHEDULES_ISSUE = "no_schedules"
 LEGACY_DEMO_IDS = ("operations_schedule_demo_car", "operations_schedule_demo_plan")
 STARTUP_CONFIG = f"{DOMAIN}_startup_config"
-PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [Platform.BUTTON, Platform.SENSOR, Platform.SWITCH]
 
 CONFIG_SCHEMA = probatio.Schema(
     {probatio.Optional(DOMAIN): validate_domain}, extra=probatio.ALLOW_EXTRA

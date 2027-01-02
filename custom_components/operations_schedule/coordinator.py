@@ -29,7 +29,8 @@ from .plan import (
     same_grid,
     slot_key,
 )
-from .time_model import TimeModel, TimeState
+from .saved import SavedPlan, SavedPlanStorage, capture, clear, restore
+from .time_model import Slot, TimeModel, TimeState
 from .updates import apply_changes, validate_changes
 
 _LOGGER = logging.getLogger(__name__)
@@ -42,11 +43,13 @@ class ScheduleRuntime:
     config: ScheduleConfig
     model: TimeModel
     storage: PlanStorage
+    saved_storage: SavedPlanStorage
     state: TimeState | None = None
     plan: Plan | None = None
     error: str | None = None
     loaded: bool = False
     needs_resync: bool = False
+    saved: dict[int, SavedPlan] | None = None
     snapshot_ready: bool = False
     published_revision: int | None = None
     listeners: set[Callable[[], None]] = field(default_factory=set)
@@ -66,7 +69,8 @@ class ScheduleCoordinator:
         self.clock = clock or dt_util.utcnow
         self.schedules = {
             config.id: ScheduleRuntime(
-                config, TimeModel(config), PlanStorage(hass, config.id)
+                config, TimeModel(config), PlanStorage(hass, config.id),
+                SavedPlanStorage(hass, config.id),
             )
             for config in schedules
         }
@@ -82,6 +86,8 @@ class ScheduleCoordinator:
         """Restore plans and subscribe to time and configuration changes."""
         self._stopped = False
         self._started = True
+        for item in self.schedules.values():
+            await self._async_load_saved(item)
         await self.async_reconcile()
         if not self.schedules:
             return
@@ -322,23 +328,13 @@ class ScheduleCoordinator:
     ) -> dict[str, Any]:
         """Validate, persist and publish one revision-checked plan update."""
         async with self._lock:
-            if self._stopped:
-                raise HomeAssistantError("Operations Schedule is stopped")
-            item = self.schedules.get(schedule_id)
-            if item is None:
-                raise ServiceValidationError(f"Unknown schedule: {schedule_id}")
-            await self._async_reconcile_item(item, self.clock())
-            if self._stopped:
-                raise HomeAssistantError("Operations Schedule is stopped")
-            self._schedule_boundary()
-            if item.state is None or item.plan is None or not item.snapshot_ready:
-                raise HomeAssistantError(f"Schedule {schedule_id} is unavailable")
-            if item.plan.revision != expected_revision or item.plan.generation != expected_generation:
+            item, plan, state = await self._async_current(schedule_id)
+            if plan.revision != expected_revision or plan.generation != expected_generation:
                 raise ServiceValidationError(
-                    f"Revision conflict for {schedule_id}: current revision is {item.plan.revision}"
+                    f"Revision conflict for {schedule_id}: current revision is {plan.revision}"
                 )
             try:
-                updates = validate_changes(item.plan, item.state, source, changes)
+                updates = validate_changes(plan, state, source, changes)
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
             now = self.clock()
@@ -356,88 +352,170 @@ class ScheduleCoordinator:
                 raise ServiceValidationError("Manual updates cannot target completed slots")
             plan, skipped, changed = apply_changes(item.plan, source, updates, now)
             if changed:
-                previous_state = item.state
-                try:
-                    await self._async_save(item, plan)
-                except PlanStorageError as err:
-                    self._set_error(item, str(err))
-                    self._notify(item)
-                    self._schedule_boundary()
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} write failed; outcome uncertain; "
-                        "wait for recovery and reread the snapshot"
-                    ) from err
-                except asyncio.CancelledError:
-                    self._set_error(item, "Update interrupted; storage outcome uncertain")
-                    if not self._stopped:
-                        self._notify(item)
-                        self._schedule_boundary()
-                    raise
-                if self._stopped:
-                    item.plan = None
-                    item.loaded = False
-                    item.needs_resync = True
-                    item.state = None
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} stopped during write; outcome uncertain"
-                    )
-                if not item.snapshot_ready:
-                    item.plan = None
-                    item.loaded = False
-                    item.needs_resync = True
-                    self._set_error(item, "Snapshot removed during write; outcome uncertain")
-                    self._notify(item)
-                    self._schedule_boundary()
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} snapshot removed during write; outcome uncertain"
-                    )
-                item.plan = plan
-                await self._async_reconcile_item(item, self.clock(), publish=False)
-                if self._stopped:
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} stopped after write; reread the snapshot"
-                    )
-                if item.state is None or item.plan is None or not item.snapshot_ready:
-                    if not item.snapshot_ready:
-                        self._set_error(item, "Snapshot removed after write")
-                    self._notify(item)
-                    self._schedule_boundary()
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} was saved but could not be refreshed; "
-                        "wait for recovery and reread the snapshot"
-                    )
-                start = min(slot.start for slot in changed)
-                end = max(slot.end for slot in changed)
-                if item.plan.revision != plan.revision:
-                    start = min(start, previous_state.days[0].slots[0].start,
-                                item.state.days[0].slots[0].start)
-                    end = max(end, previous_state.days[-1].slots[-1].end,
-                              item.state.days[-1].slots[-1].end)
-                reset_during_write = (
-                    item.plan.config != plan.config or item.plan.time_zone != plan.time_zone
-                )
-                plan = item.plan
-                if not self._publish(item):
-                    self._schedule_boundary()
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} was saved but publication failed; "
-                        "wait for recovery and reread the snapshot"
-                    )
-                item.published_revision = plan.revision
-                self._schedule_boundary()
-                self._fire_change(
-                    item, "reconcile" if reset_during_write else source, start, end, context
-                )
-                _LOGGER.debug("Schedule %s committed revision %s", schedule_id, plan.revision)
-                if reset_during_write:
-                    raise HomeAssistantError(
-                        f"Schedule {schedule_id} was saved but reset after a configuration "
-                        "or time-zone change; reread the snapshot"
-                    )
+                plan = await self._async_commit(item, item.state, plan, changed, source, context)
             result = {"revision": plan.revision, "applied": len(changed), "skipped": skipped}
             if plan.generation is not None:
                 result["generation"] = plan.generation
             return result
+
+    async def _async_commit(
+        self, item: ScheduleRuntime, previous_state: TimeState, plan: Plan, changed: list[Slot],
+        source: str, context: Context | None,
+    ) -> Plan:
+        """Persist and publish a changed plan while the caller holds the lock."""
+        schedule_id = item.config.id
+        try:
+            await self._async_save(item, plan)
+        except PlanStorageError as err:
+            self._set_error(item, str(err))
+            self._notify(item)
+            self._schedule_boundary()
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} write failed; outcome uncertain; "
+                "wait for recovery and reread the snapshot"
+            ) from err
+        except asyncio.CancelledError:
+            self._set_error(item, "Update interrupted; storage outcome uncertain")
+            if not self._stopped:
+                self._notify(item)
+                self._schedule_boundary()
+            raise
+        if self._stopped:
+            item.plan = None
+            item.loaded = False
+            item.needs_resync = True
+            item.state = None
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} stopped during write; outcome uncertain"
+            )
+        if not item.snapshot_ready:
+            item.plan = None
+            item.loaded = False
+            item.needs_resync = True
+            self._set_error(item, "Snapshot removed during write; outcome uncertain")
+            self._notify(item)
+            self._schedule_boundary()
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} snapshot removed during write; outcome uncertain"
+            )
+        item.plan = plan
+        await self._async_reconcile_item(item, self.clock(), publish=False)
+        if self._stopped:
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} stopped after write; reread the snapshot"
+            )
+        if item.state is None or item.plan is None or not item.snapshot_ready:
+            if not item.snapshot_ready:
+                self._set_error(item, "Snapshot removed after write")
+            self._notify(item)
+            self._schedule_boundary()
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} was saved but could not be refreshed; "
+                "wait for recovery and reread the snapshot"
+            )
+        start = min(slot.start for slot in changed)
+        end = max(slot.end for slot in changed)
+        if item.plan.revision != plan.revision:
+            start = min(start, previous_state.days[0].slots[0].start,
+                        item.state.days[0].slots[0].start)
+            end = max(end, previous_state.days[-1].slots[-1].end,
+                      item.state.days[-1].slots[-1].end)
+        reset_during_write = (
+            item.plan.config != plan.config or item.plan.time_zone != plan.time_zone
+        )
+        plan = item.plan
+        if not self._publish(item):
+            self._schedule_boundary()
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} was saved but publication failed; "
+                "wait for recovery and reread the snapshot"
+            )
+        item.published_revision = plan.revision
+        self._schedule_boundary()
+        self._fire_change(
+            item, "reconcile" if reset_during_write else source, start, end, context
+        )
+        _LOGGER.debug("Schedule %s committed revision %s", schedule_id, plan.revision)
+        if reset_during_write:
+            raise HomeAssistantError(
+                f"Schedule {schedule_id} was saved but reset after a configuration "
+                "or time-zone change; reread the snapshot"
+            )
+        return plan
+
+    async def _async_current(self, schedule_id: str) -> tuple[ScheduleRuntime, Plan, TimeState]:
+        """Return an up-to-date schedule while the caller holds the lock."""
+        if self._stopped:
+            raise HomeAssistantError("Operations Schedule is stopped")
+        item = self.schedules.get(schedule_id)
+        if item is None:
+            raise ServiceValidationError(f"Unknown schedule: {schedule_id}")
+        await self._async_reconcile_item(item, self.clock())
+        if self._stopped:
+            raise HomeAssistantError("Operations Schedule is stopped")
+        self._schedule_boundary()
+        if item.state is None or item.plan is None or not item.snapshot_ready:
+            raise HomeAssistantError(f"Schedule {schedule_id} is unavailable")
+        return item, item.plan, item.state
+
+    async def _async_load_saved(self, item: ScheduleRuntime) -> None:
+        try:
+            item.saved = await item.saved_storage.async_load()
+        except PlanStorageError as err:
+            item.saved = None
+            _LOGGER.error("Saved slots of schedule %s are unusable: %s", item.config.id, err)
+
+    async def _async_saved(self, item: ScheduleRuntime) -> dict[int, SavedPlan]:
+        """Return the saved slots, retrying a failed read instead of replacing the file."""
+        if item.saved is None:
+            await self._async_load_saved(item)
+        if item.saved is None:
+            raise HomeAssistantError(
+                f"The saved slots of schedule {item.config.id} cannot be read; see the log"
+            )
+        return item.saved
+
+    async def async_save_slot(self, schedule_id: str, slot: int) -> None:
+        """Save all selections of a schedule in a numbered slot."""
+        async with self._lock:
+            item, plan, state = await self._async_current(schedule_id)
+            saved = {**await self._async_saved(item), slot: capture(plan, state, self.clock())}
+            try:
+                await item.saved_storage.async_save(saved)
+            except PlanStorageError as err:
+                item.saved = None
+                raise HomeAssistantError(
+                    f"Cannot save schedule {schedule_id} to slot {slot}: {err}"
+                ) from err
+            item.saved = saved
+            self._publish(item)
+
+    async def async_load_slot(
+        self, schedule_id: str, slot: int, context: Context | None = None
+    ) -> None:
+        """Replace the running and later selections by those of a numbered slot."""
+        async with self._lock:
+            item, _, _ = await self._async_current(schedule_id)
+            saved = (await self._async_saved(item)).get(slot)
+            if saved is None:
+                raise ServiceValidationError(f"Slot {slot} of schedule {schedule_id} is empty")
+            item, plan, state = await self._async_current(schedule_id)
+            try:
+                plan, changed = restore(plan, state, saved, self.clock())
+            except ValueError as err:
+                raise ServiceValidationError(
+                    f"Cannot load slot {slot} of schedule {schedule_id}: {err}"
+                ) from err
+            if changed:
+                await self._async_commit(item, state, plan, changed, "manual", context)
+
+    async def async_clear(self, schedule_id: str, context: Context | None = None) -> None:
+        """Remove all selections as an ordinary change, without a new generation."""
+        async with self._lock:
+            item, plan, state = await self._async_current(schedule_id)
+            plan, changed = clear(plan, state)
+            if changed:
+                await self._async_commit(item, state, plan, changed, "manual", context)
 
     async def _async_save(self, item: ScheduleRuntime, plan: Plan) -> None:
         """Require a reload and successful write after an uncertain failure."""

@@ -22,6 +22,10 @@ from test_configuration import DOMAIN, schedule
 UTC = timezone.utc
 MODE = "sensor.operations_schedule_household_car"
 SNAPSHOT = "sensor.operations_schedule_household_plan"
+BUTTONS = (
+    *(f"{action}{slot}" for action in ("save_to_slot", "load_from_slot") for slot in range(1, 5)),
+    "reset",
+)
 
 
 def stored_plan(config, first_day, zone_name, selections=None, revision=7):
@@ -371,6 +375,10 @@ async def test_schedule_and_device_identifiers_do_not_collide(hass: HomeAssistan
         "schedule:a_b:device:c", "schedule:a_b:snapshot",
         "schedule:a:device:b_c", "schedule:a:snapshot",
         "schedule:a_b:first_tap_needs_long", "schedule:a:first_tap_needs_long",
+    } | {
+        f"schedule:{schedule_id}:{action}"
+        for schedule_id in ("a", "a_b")
+        for action in BUTTONS
     }
 
 
